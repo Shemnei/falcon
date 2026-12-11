@@ -1,0 +1,121 @@
+{
+  "version": 1,
+  "name": "Falcon cross-service platform rollout",
+  "config": {
+    "repositories": ["falcon-demo/web", "falcon-demo/api", "falcon-demo/auth"],
+    "release_branches": {"falcon-demo/api": "release/1.x"},
+    "jira": {
+      "base_url": "https://falcon-demo.atlassian.example",
+      "projects": ["ENG", "SEC"],
+      "email_env": "FALCON_DEMO_JIRA_EMAIL",
+      "token_env": "FALCON_DEMO_JIRA_TOKEN"
+    },
+    "linear": {"teams": ["APP", "OPS"], "token_env": "FALCON_DEMO_LINEAR_TOKEN"},
+    "users": [
+      {"name": "Alex Morgan", "github": ["demo-alex"], "jira": ["jira-alex"], "linear": ["00000000-0000-4000-8000-000000000001"]},
+      {"name": "Sam Rivera", "github": ["demo-sam"], "jira": ["jira-sam"], "linear": ["00000000-0000-4000-8000-000000000002"]},
+      {"name": "Jordan Chen", "github": ["demo-jordan"], "jira": ["jira-jordan"], "linear": ["00000000-0000-4000-8000-000000000003"]},
+      {"name": "Priya Shah", "github": ["demo-priya"], "jira": ["jira-priya"], "linear": ["00000000-0000-4000-8000-000000000004"]}
+    ]
+  },
+  "generated_per_source": 30,
+  "items": [
+    {"source": "Jira", "scope": "ENG", "number": 101, "title": "Roll out organization SSO across the platform", "stage": "InProgress", "person": 0,
+      "description": "## Platform rollout\n\nTrack the API contract, authentication provider, and web experience.\n\ndepends-on: APP-201\ndepends-on: SEC-301\n\nAcceptance criteria:\n- [x] Agree contract\n- [ ] Finish staged rollout",
+      "comments": ["The API and frontend implementations must ship together. See falcon-demo/api#42 and falcon-demo/web#52."]},
+    {"source": "Jira", "scope": "SEC", "number": 301, "title": "Rotate signing keys before enabling SSO", "stage": "Review", "person": 3,
+      "description": "depends-on: OPS-401\n\nValidate the key rotation audit evidence.", "native_blocked_by": ["ENG-102"]},
+    {"source": "Jira", "scope": "ENG", "number": 102, "title": "Publish the versioned authentication contract", "stage": "Done", "person": 1, "created_days_ago": 60,
+      "description": "Contract is available. The completed prerequisite should not remain an active blocker."},
+    {"source": "Linear", "scope": "APP", "number": 201, "title": "Build the tenant-aware SSO entry point", "stage": "InProgress", "person": 2,
+      "description": "depends-on: SEC-301\ndepends-on: ENG-102\n\nThis forms a diamond under ENG-101, sharing the security prerequisite."},
+    {"source": "Linear", "scope": "OPS", "number": 401, "title": "Provision the shared signing-key environment", "stage": "Ready", "person": 1,
+      "description": "depends-on: ENG-102\ndepends-on: falcon-demo/api#41 @deployed(staging)\n\nPrepare staging before the security review can complete."},
+    {"source": "GitHub", "scope": "falcon-demo/auth", "number": 31, "title": "Introduce rotating signing-key provider", "stage": "Review", "person": 3, "ci_failed": true,
+      "description": "implements: SEC-301\ndepends-on: OPS-401\n\nIntegration tests currently fail during key handoff.", "comments": ["depends-on: falcon-demo/api#41"]},
+    {"source": "GitHub", "scope": "falcon-demo/api", "number": 41, "title": "Publish the authentication contract types", "stage": "Done", "person": 1, "created_days_ago": 60,
+      "description": "implements: ENG-102\n\nMerged foundation for the cross-repository PR stack."},
+    {"source": "GitHub", "scope": "falcon-demo/api", "number": 42, "title": "Expose tenant SSO endpoints", "stage": "Review", "person": 0,
+      "description": "implements: ENG-101\nimplements: APP-201\ndepends-on: falcon-demo/auth#31 @merged\ndepends-on: falcon-demo/api#41\n\nAPI implementation serves two tickets."},
+    {"source": "GitHub", "scope": "falcon-demo/web", "number": 51, "title": "Add the SSO API client", "stage": "InProgress", "person": 2,
+      "description": "implements: APP-201\ndepends-on: https://github.com/falcon-demo/api/pull/42 @merged\n\nDraft foundation of the frontend stack."},
+    {"source": "GitHub", "scope": "falcon-demo/web", "number": 52, "title": "Wire organization login into the workspace", "stage": "Review", "person": 0,
+      "description": "implements: ENG-101\ndepends-on: falcon-demo/web#51 @merged",
+      "comments": ["depends-on: SEC-301\n\nSecurity approval is declared in a comment, not the description."]},
+    {"source": "GitHub", "scope": "falcon-demo/web", "number": 53, "title": "Improve login accessibility", "stage": "Review", "person": 2, "merge_ready": true,
+      "description": "Related design context: [SSO rollout](https://falcon-demo.atlassian.example/browse/ENG-101).\n\nThis is related work, not an explicit implementation or dependency."},
+    {"source": "Jira", "scope": "ENG", "number": 103, "title": "Migrate account aliases", "stage": "InProgress", "person": 1,
+      "description": "depends-on: APP-202\n\nDeliberate dependency cycle for graph inspection."},
+    {"source": "Linear", "scope": "APP", "number": 202, "title": "Reconcile legacy profile names", "stage": "InProgress", "person": 2,
+      "description": "depends-on: ENG-103\n\nThe other half of the intentional ticket cycle."},
+    {"source": "Linear", "scope": "OPS", "number": 402, "title": "Document external identity-team handoff", "stage": "Backlog", "person": 1,
+      "description": "depends-on: EXTERNAL-999\ndepends-on: falcon-demo/not-included#99\n\nBoth references intentionally target unavailable work."},
+    {"source": "Jira", "scope": "SEC", "number": 302, "title": "Upgrade the vulnerable token-validation dependency", "stage": "Done", "person": 3, "created_days_ago": 16,
+      "description": "Patched package evidence is visible in repository releases."},
+    {"source": "GitHub", "scope": "falcon-demo/auth", "number": 32, "title": "Upgrade token validation and refresh lockfiles", "stage": "Done", "person": 3, "created_days_ago": 16,
+      "description": "implements: SEC-302\n\nMerged work included in the latest synthetic release."},
+    {"source": "GitHub", "scope": "falcon-demo/api", "number": 43, "title": "Abandoned direct-login prototype", "stage": "Done", "person": 0, "closed_unmerged": true,
+      "description": "Related context: ENG-101. Closed without merging; metrics should distinguish closure from merge."},
+    {"source": "Linear", "scope": "APP", "number": 203, "title": "Collect onboarding feedback", "stage": "Backlog", "person": 0,
+      "description": "Independent work, deliberately without dependencies."},
+    {"source": "Jira", "scope": "ENG", "number": 104, "title": "Update the support runbook", "stage": "Ready", "person": 1,
+      "description": "Native Jira blocker evidence only.", "native_blocked_by": ["ENG-101", "OUTSIDE-10"]},
+    {"source": "GitHub", "scope": "falcon-demo/api", "number": 44, "title": "Extract the compatibility adapter", "stage": "Review", "person": 1,
+      "description": "depends-on: falcon-demo/web#54 @merged\n\nIntentional cross-repository PR cycle."},
+    {"source": "GitHub", "scope": "falcon-demo/web", "number": 54, "title": "Adopt the compatibility adapter", "stage": "Review", "person": 2,
+      "description": "depends-on: falcon-demo/api#44 @merged\n\nThe second half of the PR cycle."},
+    {"source": "Linear", "scope": "OPS", "number": 403, "title": "Verify the deployment and rollback checklist", "stage": "Review", "person": 1,
+      "description": "depends-on: ENG-101\ndepends-on: APP-201\n\nFan-in joins both rollout branches before production verification."}
+  ],
+  "repositories": [
+    {
+      "name": "falcon-demo/web",
+      "packages": [{"ecosystem": "npm", "name": "@falcon/web", "version": "1.1.0", "evidence": "package.json"}],
+      "baseline_dependencies": [
+        {"ecosystem": "npm", "name": "@falcon/api", "version": "1.0.0", "resolved": true, "evidence": "bun.lock"},
+        {"ecosystem": "npm", "name": "lodash", "version": "4.17.20", "resolved": true, "evidence": "bun.lock"}
+      ],
+      "dependencies": [
+        {"ecosystem": "npm", "name": "@falcon/api", "version": "1.1.0", "resolved": true, "evidence": "bun.lock"},
+        {"ecosystem": "npm", "name": "lodash", "version": "4.17.21", "resolved": true, "evidence": "bun.lock"}
+      ],
+      "advisories": [{"id": "GHSA-demo-web", "package": "lodash", "ecosystem": "npm", "vulnerable_range": "<4.17.21", "patched_version": "4.17.21", "severity": "high", "state": "open", "url": "https://example.invalid/advisories/demo-web"}]
+    },
+    {
+      "name": "falcon-demo/api",
+      "packages": [{"ecosystem": "npm", "name": "@falcon/api", "version": "1.1.0", "evidence": "package.json"}],
+      "baseline_dependencies": [{"ecosystem": "npm", "name": "@falcon/auth", "version": "2.0.0", "resolved": true, "evidence": "bun.lock"}],
+      "dependencies": [
+        {"ecosystem": "npm", "name": "@falcon/auth", "version": "2.1.0", "resolved": true, "evidence": "bun.lock"},
+        {"ecosystem": "pip", "name": "demo_unresolved_plugin", "version": ">=1", "resolved": false, "evidence": "pyproject.toml"}
+      ],
+      "candidate_inventory_error": "Synthetic inventory failure: lockfile blob unavailable; cached evidence retained"
+    },
+    {
+      "name": "falcon-demo/auth",
+      "packages": [
+        {"ecosystem": "npm", "name": "@falcon/auth", "version": "2.1.0", "evidence": "package.json"},
+        {"ecosystem": "cargo", "name": "falcon-auth", "version": "2.1.0", "evidence": "Cargo.toml"}
+      ],
+      "baseline_dependencies": [{"ecosystem": "npm", "name": "jose", "version": "4.14.0", "resolved": true, "evidence": "bun.lock"}],
+      "dependencies": [{"ecosystem": "npm", "name": "jose", "version": "4.15.5", "resolved": true, "evidence": "bun.lock"}],
+      "advisories": [{"id": "GHSA-demo-auth", "package": "jose", "ecosystem": "npm", "vulnerable_range": "<4.15.5", "patched_version": "4.15.5", "severity": "moderate", "state": "dismissed", "url": "https://example.invalid/advisories/demo-auth"}],
+      "advisories_error": "Synthetic advisory refresh timeout: cached advisory evidence retained"
+    }
+  ],
+  "expected_links": [
+    {"from": "ENG-101", "to": "APP-201", "relation": "DependsOn"},
+    {"from": "APP-201", "to": "SEC-301", "relation": "DependsOn"},
+    {"from": "SEC-301", "to": "ENG-102", "relation": "DependsOn", "evidence_contains": "Jira native link"},
+    {"from": "falcon-demo/api#42", "to": "ENG-101", "relation": "Implements"},
+    {"from": "falcon-demo/api#42", "to": "APP-201", "relation": "Implements"},
+    {"from": "falcon-demo/web#51", "to": "falcon-demo/api#42", "relation": "DependsOn", "evidence_contains":"@merged"},
+    {"from": "falcon-demo/web#52", "to": "SEC-301", "relation": "DependsOn", "evidence_contains": "comment"},
+    {"from": "falcon-demo/web#53", "to": "ENG-101", "relation": "Related"},
+    {"from": "ENG-103", "to": "APP-202", "relation": "DependsOn"},
+    {"from": "APP-202", "to": "ENG-103", "relation": "DependsOn"},
+    {"from": "falcon-demo/api#44", "to": "falcon-demo/web#54", "relation": "DependsOn", "evidence_contains":"@merged"},
+    {"from": "falcon-demo/web#54", "to": "falcon-demo/api#44", "relation": "DependsOn", "evidence_contains":"@merged"},
+    {"from": "OPS-402", "to": "EXTERNAL-999", "relation": "DependsOn"}
+  ]
+}

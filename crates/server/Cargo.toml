@@ -1,0 +1,26 @@
+[package]
+name = "falcon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono.workspace = true
+falcon-core = { path = "../core" }
+falcon-sources = { path = "../sources" }
+falcon-demo = { path = "../demo" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tokio-util = "0.7"
+futures-util = "0.3"
+tower-http = { version = "0.6", features = ["fs"] }
+directories = "6"
+webbrowser = "1"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"

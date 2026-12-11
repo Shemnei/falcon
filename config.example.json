@@ -1,0 +1,22 @@
+{
+  "repositories": [],
+  "release_branches": {},
+  "jira": {
+    "base_url": "https://your-company.atlassian.net",
+    "projects": [],
+    "email_env": "JIRA_EMAIL",
+    "token_env": "JIRA_API_TOKEN"
+  },
+  "linear": {
+    "teams": [],
+    "token_env": "LINEAR_API_KEY"
+  },
+  "users": [
+    {
+      "name": "Your name",
+      "github": [],
+      "jira": [],
+      "linear": []
+    }
+  ]
+}

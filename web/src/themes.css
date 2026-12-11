@@ -1,0 +1,42 @@
+/* Palette contract. Layout and component geometry live outside this file. */
+:root,
+:root[data-palette="slate-gruvbox"] {
+  color-scheme: dark;
+  --bg: #181818;
+  --panel: #222222;
+  --raised: #2b2b2a;
+  --selected: #393936;
+  --line: #464643;
+  --text: #eee8d8;
+  --muted: #b4b1a9;
+  --on-accent: #20201e;
+  --amber: #fabd2f;
+  --blue: #83a598;
+  --green: #b8bb26;
+  --aqua: #8ec07c;
+  --red: #fb8174;
+  --violet: #d3869b;
+  --orange: #fe9b52;
+  --scrim: rgb(7 11 14 / 62%);
+  --accent: var(--amber);
+  --accent-bg: color-mix(in srgb, var(--accent) 10%, var(--panel));
+}
+:root[data-palette="slate-gruvbox"][data-theme="light"] {
+  color-scheme: light;
+  --bg: #ededea;
+  --panel: #fafaf7;
+  --raised: #e6e5e0;
+  --selected: #dcdad4;
+  --line: #bbb9b0;
+  --text: #2c2b28;
+  --muted: #5e5c55;
+  --amber: #825a08;
+  --blue: #39676c;
+  --green: #536713;
+  --aqua: #306851;
+  --red: #a5342e;
+  --violet: #86465e;
+  --orange: #954815;
+  --on-accent: #fffaf0;
+  --scrim: rgb(28 37 41 / 34%);
+}
