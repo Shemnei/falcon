@@ -17,6 +17,7 @@ impl Release {
 
 impl Repository {
     pub fn observe(&mut self, observation: RepositoryObservation, observed_at: &str) {
+        let merge_releases = observation.merge_releases;
         let releases = match observation.releases {
             ComponentOutcome::Fresh(observations) => ComponentOutcome::Fresh(
                 observations
@@ -32,10 +33,33 @@ impl Repository {
                         release.observe(observation, observed_at);
                         release
                     })
-                    .collect(),
+                    .collect::<Vec<_>>(),
             ),
             ComponentOutcome::Failed(error) => ComponentOutcome::Failed(error),
             ComponentOutcome::NotRequested => ComponentOutcome::NotRequested,
+        };
+        let releases = if merge_releases {
+            match releases {
+                ComponentOutcome::Fresh(mut values) => {
+                    values.extend(
+                        self.releases
+                            .value
+                            .iter()
+                            .filter(|old| !values.iter().any(|r| r.tag == old.tag))
+                            .cloned()
+                            .collect::<Vec<_>>(),
+                    );
+                    values.sort_by(|a, b| {
+                        b.published_at
+                            .cmp(&a.published_at)
+                            .then_with(|| a.tag.cmp(&b.tag))
+                    });
+                    ComponentOutcome::Fresh(values)
+                }
+                other => other,
+            }
+        } else {
+            releases
         };
         self.releases.apply(releases, observed_at);
         let upcoming = match observation.upcoming {
@@ -54,9 +78,54 @@ impl Repository {
             ComponentOutcome::NotRequested => ComponentOutcome::NotRequested,
         };
         self.upcoming.apply(upcoming, observed_at);
-        self.advisories.apply(observation.advisories, observed_at);
-        self.deployments.apply(observation.deployments, observed_at);
-        self.notes = observation.notes;
+        let advisories = if observation.merge_advisories {
+            match observation.advisories {
+                ComponentOutcome::Fresh(mut values) => {
+                    values.extend(
+                        self.advisories
+                            .value
+                            .iter()
+                            .filter(|old| {
+                                !values.iter().any(|a| {
+                                    a.id == old.id
+                                        && a.package == old.package
+                                        && a.ecosystem == old.ecosystem
+                                })
+                            })
+                            .cloned()
+                            .collect::<Vec<_>>(),
+                    );
+                    ComponentOutcome::Fresh(values)
+                }
+                other => other,
+            }
+        } else {
+            observation.advisories
+        };
+        self.advisories.apply(advisories, observed_at);
+        let deployments = if observation.merge_deployments {
+            match observation.deployments {
+                ComponentOutcome::Fresh(mut values) => {
+                    values.extend(
+                        self.deployments
+                            .value
+                            .iter()
+                            .filter(|old| !values.iter().any(|d| d.id == old.id))
+                            .cloned()
+                            .collect::<Vec<_>>(),
+                    );
+                    values.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+                    ComponentOutcome::Fresh(values)
+                }
+                other => other,
+            }
+        } else {
+            observation.deployments
+        };
+        self.deployments.apply(deployments, observed_at);
+        if !observation.notes.is_empty() {
+            self.notes = observation.notes;
+        }
     }
 }
 

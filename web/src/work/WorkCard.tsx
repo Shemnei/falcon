@@ -53,24 +53,11 @@ export function WorkCard({
           value={item.source_status}
           compact
         />
-        <a
-          className="tag object-link"
-          href={`#/work?${new URLSearchParams({ trail: JSON.stringify([nodeId("service", item.source)]) })}`}
-        >
-          {item.source}
-        </a>
         {row.roles.map((role) => (
           <span className="tag role-tag" key={role}>
             {role}
           </span>
         ))}
-        <button
-          className="tag scope-link"
-          onClick={() => browseScope(item)}
-          aria-label={`Browse ${item.source} ${item.scope}`}
-        >
-          {item.scope}
-        </button>
         {row.blockers.length > 0 && (
           <span className="tag amber">
             <Link2 size={10} />
@@ -78,22 +65,47 @@ export function WorkCard({
           </span>
         )}
       </div>
+      <div className="card-context">
+        <a
+          className="object-link"
+          href={`#/work?${new URLSearchParams({ trail: JSON.stringify([nodeId("service", item.source)]) })}`}
+        >
+          {item.source}
+        </a>
+        <span aria-hidden="true">·</span>
+        <button
+          className="scope-link"
+          onClick={() => browseScope(item)}
+          aria-label={`Browse ${item.source} ${item.scope}`}
+        >
+          {item.scope}
+        </button>
+      </div>
       <StatusChip domain="ci" value={item.ci} compact />
       {row.children.length > 0 && (
-        <div className="card-children">
-          {row.children.map((child) => (
-            <button key={child.id} onClick={() => select(child.id)}>
-              <span>{child.key}</span>
-              <StatusChip
-                domain="workflow"
-                stage={child.stage}
-                value={child.source_status}
-                compact
-              />
-              <StatusChip domain="ci" value={child.ci} compact />
-            </button>
-          ))}
-        </div>
+        <details
+          className="card-related"
+          onClick={(event) => event.stopPropagation()}
+        >
+          <summary>
+            {row.children.length} related{" "}
+            {row.children.length === 1 ? "item" : "items"}
+          </summary>
+          <div className="card-children">
+            {row.children.map((child) => (
+              <button key={child.id} onClick={() => select(child.id)}>
+                <span>{child.key}</span>
+                <StatusChip
+                  domain="workflow"
+                  stage={child.stage}
+                  value={child.source_status}
+                  compact
+                />
+                <StatusChip domain="ci" value={child.ci} compact />
+              </button>
+            ))}
+          </div>
+        </details>
       )}
       <div className="card-footer">
         <span>

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { Discovery, Draft, Provider, SyncJob } from "../types";
 import CollectionTable from "../CollectionTable";
 import type { UpdateDraft } from "./Settings";
+import { summarizeJobs } from "./sync";
 
 export default function Scopes({
   provider,
@@ -22,7 +23,12 @@ export default function Scopes({
   change: (values: string[]) => void;
   jobs: SyncJob[];
   syncing: boolean;
-  refresh: (provider: Provider, scopes: string[], full?: boolean) => void;
+  refresh: (
+    provider: Provider,
+    scopes: string[],
+    full?: boolean,
+    retryFailed?: boolean,
+  ) => void;
 }) {
   const [text, setText] = useState("");
   const [known, setKnown] = useState(values);
@@ -36,7 +42,14 @@ export default function Scopes({
   }, [values]);
   const names = new Map(discovered?.choices.map((c) => [c.id, c.label]));
   const health = new Map(
-    jobs.filter((j) => j.source === provider).map((j) => [j.scope, j]),
+    known
+      .concat(values)
+      .map((scope) => [
+        scope,
+        summarizeJobs(
+          jobs.filter((j) => j.source === provider && j.scope === scope),
+        ),
+      ]),
   );
   const ids = [...new Set([...known, ...values, ...names.keys()])].sort();
   const placeholder =
@@ -111,9 +124,9 @@ export default function Scopes({
           id,
           label: names.get(id) || id,
           group: provider === "GitHub" ? id.split("/")[0] : undefined,
-          failed: ["Failed", "Partial"].includes(health.get(id)?.state ?? ""),
+          failed: health.get(id)?.failed,
           description: health.get(id)
-            ? `${health.get(id)!.state} · ${health.get(id)!.error || (health.get(id)!.last_success ? `last success ${new Date(health.get(id)!.last_success!).toLocaleString()}` : "not synced yet")}`
+            ? health.get(id)!.description
             : "Not synced yet",
         }))}
         selected={values}
@@ -169,7 +182,7 @@ export default function Scopes({
           disabled={syncing || !values.length}
           onClick={() => refresh(provider, values, true)}
         >
-          Full refresh{provider === "GitHub" ? " + delivery" : ""}
+          Full refresh
         </button>
         <button
           className="button"
@@ -193,11 +206,12 @@ export default function Scopes({
                     values.includes(j.scope),
                 )
                 .map((j) => j.scope),
+              false,
               true,
             )
           }
         >
-          Retry incomplete (full)
+          Retry incomplete
         </button>
       </div>
       <small>

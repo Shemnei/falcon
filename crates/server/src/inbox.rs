@@ -18,6 +18,7 @@ pub(crate) struct Entry {
     id: String,
     review: Option<&'static str>,
     attention: Vec<String>,
+    blockers: Vec<Edge>,
     blocked_days: Option<i64>,
     requested: bool,
     wait_since: Option<DateTime<Utc>>,
@@ -178,11 +179,12 @@ fn entries(
         if item.stage == Stage::InProgress && age.is_some_and(|d| d >= 7) {
             attention.push(format!("In progress · no update for {} days", age.unwrap()));
         }
-        if review.is_some() || !attention.is_empty() {
+        if review.is_some() || !attention.is_empty() || !blockers.is_empty() {
             rows.push(Entry {
                 id: item.id.clone(),
                 review,
                 attention,
+                blockers: blockers.into_iter().cloned().collect(),
                 blocked_days,
                 requested,
                 wait_since: review.and_then(|_| {

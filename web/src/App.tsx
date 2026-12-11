@@ -307,6 +307,8 @@ export default function App() {
           <nav aria-label="Main navigation">
             <button
               className={`nav-item ${page === "work" && !browsing ? "active" : ""}`}
+              aria-current={page === "work" && !browsing ? "page" : undefined}
+              title="Overview"
               onClick={() => navigate("/work")}
             >
               <LayoutDashboard size={17} /> Overview{" "}
@@ -314,18 +316,24 @@ export default function App() {
             </button>
             <button
               className={`nav-item ${page === "inbox" ? "active" : ""}`}
+              aria-current={page === "inbox" ? "page" : undefined}
+              title="Inbox"
               onClick={() => navigate("/inbox")}
             >
               <InboxIcon size={17} /> Inbox
             </button>
             <button
               className={`nav-item ${page === "metrics" ? "active" : ""}`}
+              aria-current={page === "metrics" ? "page" : undefined}
+              title="Metrics"
               onClick={() => navigate("/metrics")}
             >
               <BarChart3 size={17} /> Metrics
             </button>
             <button
               className={`nav-item ${browsing ? "active" : ""}`}
+              aria-current={browsing ? "page" : undefined}
+              title="Browse services"
               onClick={() => navigate("/work?level=services")}
             >
               <Workflow size={17} /> Browse services
@@ -413,6 +421,7 @@ export default function App() {
                 <button
                   key={name}
                   className="nav-item"
+                  title={name}
                   onClick={() => {
                     changeFilter(view);
                     navigate("/work");
@@ -600,11 +609,6 @@ export default function App() {
                 : "Ready when you are"}
               <span className="dot-separator">·</span>
               <button onClick={() => setPalette(true)} aria-label="Quick jump">
-                <kbd>
-                  {/Mac|iPhone|iPad/.test(navigator.platform)
-                    ? "⌘ K"
-                    : "Ctrl K"}
-                </kbd>{" "}
                 Quick jump
               </button>
             </span>

@@ -1,4 +1,7 @@
 import { useState, type ReactNode } from "react";
+import Table from "./Table";
+import CollectionToolbar from "./CollectionToolbar";
+import { MenuChoices } from "./ui";
 
 export interface CollectionEntry {
   id: string;
@@ -54,49 +57,93 @@ export default function CollectionTable({
   const matching = new Set(matches.map((e) => e.id));
   return (
     <div className="collection-manager">
-      <div className="collection-controls">
-        <input
-          aria-label={`Search ${label}`}
-          placeholder={`Search ${label}…`}
-          value={search}
-          onChange={(e) => {
-            setSearch(e.target.value);
+      <CollectionToolbar
+        label={label}
+        displayLabel={`${label} display`}
+        search={{
+          label: `Search ${label}`,
+          placeholder: `Search ${label}…`,
+          value: search,
+          change: (value) => {
+            setSearch(value);
             setPage(0);
-          }}
-        />
-        {groups.length > 1 && (
-          <select
-            aria-label={`${label} group`}
-            value={group}
-            onChange={(e) => {
-              setGroup(e.target.value);
-              setPage(0);
-            }}
-          >
-            <option value="">All groups</option>
-            {groups.map((g) => (
-              <option key={g}>{g}</option>
-            ))}
-          </select>
-        )}
-        <select
-          aria-label={`${label} selection`}
-          value={mode}
-          onChange={(e) => {
-            setMode(e.target.value);
-            setPage(0);
-          }}
-        >
-          <option value="all">All</option>
-          <option value="selected">
-            {inclusion ? "Included" : "Selected"}
-          </option>
-          <option value="unselected">
-            {inclusion ? "Available" : "Unselected"}
-          </option>
-          {inclusion && <option value="failed">Failed</option>}
-        </select>
-      </div>
+          },
+          suggestions: [],
+          guide: "collection",
+        }}
+        filters={
+          <>
+            {groups.length > 1 && (
+              <>
+                <div className="menu-label">GROUP</div>
+                <MenuChoices
+                  label={`${label} group`}
+                  value={group}
+                  onChange={(value) => {
+                    setGroup(value);
+                    setPage(0);
+                  }}
+                  options={[
+                    { value: "", label: "All groups" },
+                    ...groups.map((value) => ({ value, label: value })),
+                  ]}
+                />
+              </>
+            )}
+            <div className="menu-label">SELECTION</div>
+            <MenuChoices
+              label={`${label} selection`}
+              value={mode}
+              onChange={(value) => {
+                setMode(value);
+                setPage(0);
+              }}
+              options={[
+                { value: "all", label: "All" },
+                {
+                  value: "selected",
+                  label: inclusion ? "Included" : "Selected",
+                },
+                {
+                  value: "unselected",
+                  label: inclusion ? "Available" : "Unselected",
+                },
+                ...(inclusion ? [{ value: "failed", label: "Failed" }] : []),
+              ]}
+            />
+          </>
+        }
+        activeFilters={[
+          ...(group
+            ? [
+                {
+                  label: `Group: ${group}`,
+                  clear: () => {
+                    setGroup("");
+                    setPage(0);
+                  },
+                },
+              ]
+            : []),
+          ...(mode !== "all"
+            ? [
+                {
+                  label: `Selection: ${mode}`,
+                  clear: () => {
+                    setMode("all");
+                    setPage(0);
+                  },
+                },
+              ]
+            : []),
+        ]}
+        clearFilters={() => {
+          setSearch("");
+          setGroup("");
+          setMode("all");
+          setPage(0);
+        }}
+      />
       <div className="collection-controls">
         <button
           className="button"
@@ -117,8 +164,8 @@ export default function CollectionTable({
           {entries.length} total
         </span>
       </div>
-      <div className="table-wrap">
-        <table aria-label={label}>
+      <div>
+        <Table aria-label={label} controls={false}>
           <tbody>
             {matches.slice(current * 25, (current + 1) * 25).map((entry) => (
               <tr key={entry.id}>
@@ -153,7 +200,7 @@ export default function CollectionTable({
               </tr>
             ))}
           </tbody>
-        </table>
+        </Table>
         {!matches.length && <p className="field-help">No matches.</p>}
       </div>
       <div className="collection-controls">

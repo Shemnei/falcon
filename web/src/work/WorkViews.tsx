@@ -5,6 +5,7 @@ import { NodeCard, NodeFacts } from "../browser/NodeContent";
 import { Avatar, Spinner } from "../ui";
 import { StatusChip } from "../StatusChip";
 import { WorkCard } from "./WorkCard";
+import Table from "../Table";
 import type { Entry } from "./presentation";
 
 const Graph = lazy(() => import("./Graph"));
@@ -62,8 +63,8 @@ export default function WorkViews(props: Props) {
     );
   if (view === "List")
     return (
-      <div className="table-wrap">
-        <table className="work-table">
+      <div>
+        <Table className="work-table" aria-label="Work items" controls={false}>
           <thead>
             <tr>
               <th scope="col">{hierarchy ? "Item" : "Work item"}</th>
@@ -83,7 +84,7 @@ export default function WorkViews(props: Props) {
               />
             ))}
           </tbody>
-        </table>
+        </Table>
         {entries.length > limit && (
           <button className="button" onClick={() => setLimit(limit + 100)}>
             Showing {limit} of {entries.length} entries · Show 100 more
@@ -187,15 +188,23 @@ function EntryRow({
         >
           {row.item.scope}
         </button>
-        {row.children.map((child) => (
-          <button
-            className="table-child"
-            key={child.id}
-            onClick={() => select(child.id)}
-          >
-            ↳ {child.key} · {child.title}
-          </button>
-        ))}
+        {row.children.length > 0 && (
+          <details className="table-related">
+            <summary>
+              {row.children.length} related{" "}
+              {row.children.length === 1 ? "item" : "items"}
+            </summary>
+            {row.children.map((child) => (
+              <button
+                className="table-child"
+                key={child.id}
+                onClick={() => select(child.id)}
+              >
+                ↳ {child.key} · {child.title}
+              </button>
+            ))}
+          </details>
+        )}
       </td>
       <td>
         <StatusChip

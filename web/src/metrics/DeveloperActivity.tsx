@@ -1,4 +1,5 @@
 import { rate, type PrReport } from "./report";
+import Table from "../Table";
 export default function DeveloperActivity({ report }: { report: PrReport }) {
   return (
     <section className="chart-panel">
@@ -8,8 +9,8 @@ export default function DeveloperActivity({ report }: { report: PrReport }) {
         use events within the period. Review time per line includes breaks.
       </p>
       {Object.keys(report.activity).length ? (
-        <div className="table-wrap">
-          <table>
+        <div>
+          <Table aria-label="Authoring and reviews">
             <thead>
               <tr>
                 {[
@@ -48,7 +49,7 @@ export default function DeveloperActivity({ report }: { report: PrReport }) {
                 );
               })}
             </tbody>
-          </table>
+          </Table>
         </div>
       ) : (
         <p className="muted">No matching PR activity.</p>

@@ -35,22 +35,29 @@ async function progress(page: Page, update: StateUpdate) {
   );
 }
 
-test("server restart epochs invalidate derived resources even when revision counters match", async ({ page }) => {
+test("server restart epochs invalidate derived resources even when revision counters match", async ({
+  page,
+}) => {
   let current = workspace();
   let queries = 0;
   let deliveries = 0;
   await controlledEvents(page);
-  await page.route("**/api/state", route => route.fulfill({ json: current }));
-  await page.route("**/api/query", route => {
+  await page.route("**/api/state", (route) => route.fulfill({ json: current }));
+  await page.route("**/api/query", (route) => {
     queries++;
     return route.fulfill({ json: workResult(rows(current)) });
   });
-  await page.route("**/api/delivery", route => {
+  await page.route("**/api/delivery", (route) => {
     deliveries++;
     return route.fulfill({ json: { repositories: [] } });
   });
   await page.goto("/");
-  await expect(page.getByRole("button", { name: "Improve workspace onboarding", exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("button", {
+      name: "Improve workspace onboarding",
+      exact: true,
+    }),
+  ).toBeVisible();
   await expect.poll(() => deliveries).toBe(1);
   const previous = structuredClone(current);
   current = structuredClone(current);
@@ -58,11 +65,21 @@ test("server restart epochs invalidate derived resources even when revision coun
   current.data.snapshot.items[0].title = "Updated after server restart";
   current.refresh.status = "Restarted";
   await progress(page, current);
-  await expect(page.getByRole("button", { name: "Updated after server restart", exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("button", {
+      name: "Updated after server restart",
+      exact: true,
+    }),
+  ).toBeVisible();
   await expect.poll(() => queries).toBe(2);
   await expect.poll(() => deliveries).toBe(2);
   await progress(page, previous);
-  await expect(page.getByRole("button", { name: "Updated after server restart", exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("button", {
+      name: "Updated after server restart",
+      exact: true,
+    }),
+  ).toBeVisible();
 });
 
 for (const order of ["state-last", "save-last"] as const) {
@@ -365,7 +382,10 @@ test("item refresh updates an open detail progressively and background refresh c
       {
         item_id: item.id,
         delivery_revoked: false,
-        identity: { work: { provider: "GitHub" }, delivery: { release_branch: null } },
+        identity: {
+          work: { provider: "GitHub" },
+          delivery: { release_branch: null },
+        },
         source: item.source,
         scope: item.scope,
         state: "Running",
@@ -422,7 +442,7 @@ test("item refresh updates an open detail progressively and background refresh c
     .getByRole("button", { name: "Storage & sync", exact: true })
     .click();
   const toggle = page.getByRole("checkbox", {
-    name: "Gradual background refresh",
+    name: "Gradual Jira / Linear refresh",
   });
   await toggle.check();
   await expect.poll(() => data.refresh.background_refresh).toBe(true);
@@ -442,5 +462,23 @@ test("item refresh updates an open detail progressively and background refresh c
   await expect(page.getByRole("alert")).toHaveText(
     "Could not save background setting",
   );
+  await expect(toggle).not.toBeChecked();
+  data.refresh.github_refresh = true;
+  data.refresh.revision++;
+  await page.evaluate(() => window.dispatchEvent(new Event("test-change")));
+  const github = page.getByRole("checkbox", {
+    name: "Automatic GitHub updates",
+    exact: true,
+  });
+  await expect(github).toBeChecked();
+  await page.route("**/api/sync/github", async (route) => {
+    data.refresh.github_refresh = route.request().postDataJSON();
+    data.refresh.revision++;
+    await route.fulfill({ json: {} });
+  });
+  await github.uncheck();
+  await expect.poll(() => data.refresh.github_refresh).toBe(false);
+  await page.evaluate(() => window.dispatchEvent(new Event("test-change")));
+  await expect(github).not.toBeChecked();
   await expect(toggle).not.toBeChecked();
 });

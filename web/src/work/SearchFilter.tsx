@@ -3,6 +3,12 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { CircleHelp, Search, X } from "lucide-react";
 
 const guides = {
+  collection: {
+    intro:
+      "Search by name, identifier, or description. Text is matched as a phrase.",
+    examples: [["platform", "Find entries containing this text."]],
+    fields: "Plain text only",
+  },
   inbox: {
     intro:
       "Search the active queue by item key, title, or reason. Quote a phrase to keep its words together.",

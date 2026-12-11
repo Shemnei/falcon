@@ -1,5 +1,6 @@
 import type { ComponentProps, ReactNode } from "react";
-import { AlignLeft, ArrowDownWideNarrow, Filter } from "lucide-react";
+import { SlidersHorizontal, Filter } from "lucide-react";
+import { useTableDensity } from "./TablePreferences";
 import ViewTabs from "./ViewTabs";
 import SearchFilter, { queryTokens } from "./work/SearchFilter";
 import { Menu, MenuChoices, MenuToggle, Spinner } from "./ui";
@@ -25,9 +26,15 @@ export default function CollectionToolbar<G extends string, S extends string>({
   sort,
   facets,
   facetLabel,
+  leading,
+  filters,
+  activeFilters = [],
+  clearFilters,
+  label,
+  displayLabel,
 }: {
   view?: ComponentProps<typeof ViewTabs>;
-  search: ComponentProps<typeof SearchFilter>;
+  search?: ComponentProps<typeof SearchFilter>;
   display?: ReactNode;
   chips?: ReactNode;
   actions?: ReactNode;
@@ -36,25 +43,33 @@ export default function CollectionToolbar<G extends string, S extends string>({
   sort?: Choice<S>;
   facets?: Record<string, string[]>;
   facetLabel?: (field: string, value: string) => ReactNode;
+  leading?: ReactNode;
+  filters?: ReactNode;
+  activeFilters?: { label: string; clear: () => void }[];
+  clearFilters?: () => void;
+  label?: string;
+  displayLabel?: string;
 }) {
-  const tokens = queryTokens(search.value);
+  const { compact, setCompact } = useTableDensity();
+  const tokens = queryTokens(search?.value || "");
   return (
     <>
-      {(view || display) && (
-        <div className="work-toolbar">
-          {view && <ViewTabs {...view} />}
-          {display}
-        </div>
-      )}
-      <div className="filterbar work-filterbar">
-        <SearchFilter {...search} />
+      <div className="filterbar work-filterbar consolidated-toolbar">
+        {leading}
+        {view && <ViewTabs {...view} />}
+        {search && <SearchFilter {...search} />}
         {chips}
         {loading && <Spinner />}
         <div className="work-filter-actions">
           {actions}
-          {facets && (
-            <Menu label="Filters" icon={<Filter size={13} />}>
-              {Object.entries(facets).map(([field, values]) => (
+          {(facets || filters) && (
+            <Menu
+              label="Filters"
+              active={tokens.length > 0 || activeFilters.length > 0}
+              icon={<Filter size={13} />}
+            >
+              {filters}
+              {Object.entries(facets || {}).map(([field, values]) => (
                 <div key={field}>
                   <div className="menu-label">{field.toUpperCase()}</div>
                   {values.map((value) => {
@@ -67,7 +82,7 @@ export default function CollectionToolbar<G extends string, S extends string>({
                         key={value}
                         checked={checked}
                         onChange={() =>
-                          search.change(
+                          search?.change(
                             (checked
                               ? tokens.filter((t) => !same(t))
                               : [...tokens, token]
@@ -83,27 +98,55 @@ export default function CollectionToolbar<G extends string, S extends string>({
               ))}
             </Menu>
           )}
-          {group && (
-            <Menu
-              label={`Group: ${group.value}`}
-              icon={<AlignLeft size={13} />}
-            >
-              <MenuChoices {...group} onChange={group.change} />
-            </Menu>
-          )}
-          {sort && (
-            <Menu
-              label={
-                sort.options.find((o) => o.value === sort.value)?.label ||
-                sort.value
-              }
-              icon={<ArrowDownWideNarrow size={13} />}
-            >
-              <MenuChoices {...sort} onChange={sort.change} />
-            </Menu>
-          )}
+          <Menu
+            label="Display"
+            ariaLabel={displayLabel}
+            icon={<SlidersHorizontal size={14} />}
+          >
+            <MenuToggle checked={compact} onChange={setCompact}>
+              Compact layout
+            </MenuToggle>
+            {group && (
+              <>
+                <div className="menu-label">GROUP BY</div>
+                <MenuChoices {...group} onChange={group.change} />
+              </>
+            )}
+            {sort && (
+              <>
+                <div className="menu-label">ORDER BY</div>
+                <MenuChoices {...sort} onChange={sort.change} />
+              </>
+            )}
+            {display}
+          </Menu>
         </div>
       </div>
+      {(activeFilters.length > 0 || search?.value) && (
+        <div
+          className="work-active-filters"
+          aria-label={
+            label ? `Active ${label.toLowerCase()} filters` : "Active filters"
+          }
+        >
+          {activeFilters.map(({ label, clear }) => (
+            <button
+              className="tag"
+              key={label}
+              aria-label={`Remove ${label}`}
+              onClick={clear}
+            >
+              {label} ×
+            </button>
+          ))}
+          <button
+            className="button subtle"
+            onClick={clearFilters || (() => search?.change(""))}
+          >
+            Clear filters
+          </button>
+        </div>
+      )}
     </>
   );
 }

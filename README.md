@@ -93,12 +93,27 @@ Switching developers only filters the view; it never switches credentials.
   “Resume last view” to preserve the previous session's active filters.
 - **Storage & sync:** searchable per-scope jobs, last success, errors, targeted
   refresh, full refresh, and retry-failed actions across all three providers.
-  **Gradual background refresh** is an opt-in switch saved immediately (outside
-  the settings draft). While the server is running, it starts one incremental
-  scope job every 30 seconds when idle, rotating across GitHub, Jira, and Linear.
-  It pauses during other refreshes. Turning it off lets the current job finish;
-  the enabled setting survives restart, while rotation restarts at the first scope.
-  At 200 scopes, a full rotation takes at least 100 minutes.
+  **Automatic GitHub updates** is enabled by default and saved immediately,
+  outside the settings draft. Startup and newly applied repositories automatically
+  queue missing PRs, stable releases, the upcoming candidate, deployments, and
+  advisories. History has no record-count cap: small, independently checkpointed
+  jobs backfill older data and resume after restart. PR comments, reviews, review
+  timelines, and checks are fetched separately from discovery; release inspection
+  yields between trees, blobs, and comparison/commit pages. Component progress and
+  errors are expandable in Storage & sync. Retry resumes incomplete components;
+  Full refresh restarts reconciliation without clearing cached evidence first.
+  Completed reconciliation removes records no longer returned by the source.
+  PR deltas use a five-minute overlap and open PR details are repolled independently;
+  releases/deployments/candidates run every five minutes and advisories every fifteen
+  minutes when due. Daily list reconciliation catches older edits and deletions;
+  release refs are re-resolved during hourly detail checks. Intervals are minimums,
+  subject to queue load and GitHub quotas. Conditional requests reuse unchanged
+  responses; immutable trees/blobs are cached by object SHA. Transient 5xx requests
+  retry with backoff/jitter; failed list batches shrink and quotas pause retries.
+  Turning automatic updates off pauses future GitHub jobs; the current batch finishes.
+  **Gradual Jira / Linear refresh** remains opt-in: one incremental ticket scope
+  every 30 seconds while idle. Both switches survive restart and demo workspaces
+  never contact live providers.
 - **Advanced:** paste/import configuration JSON or export/copy the current draft.
   `config.example.json` remains available as an import example.
 
@@ -113,7 +128,8 @@ release inventories, advisories, and deployments. Only the upcoming candidate is
 reset to **Not fetched**, including its included-work, inventory and dependent
 calculations. A running old-branch job may still publish PRs and independent
 delivery components, but its candidate patch is discarded and the job is
-**Partial** for that run. Refresh delivery to obtain the current candidate.
+  **Partial** for that run. Automatic updates queue the current candidate;
+  Refresh also starts it immediately.
 Restoring the original branch does not restore a running job's revoked candidate
 publication; only a newly started job can publish the candidate again.
 Connection/discovery requests run in the background against the draft settings.
@@ -142,6 +158,17 @@ without starting the server. Source data in the cache is unencrypted local data.
 ## Interaction
 
 - Kanban, list, and graph share search, developer, scope, favorites, and completion filters.
+- The work toolbar puts developer, scope, favorites, and completion under **Filters**;
+  **Display** controls grouping, ordering, ticket/PR perspective, and a compact layout
+  remembered in this browser and shared by tables across the workspace. Other tables
+  use the shared toolbar and expose the same compact layout through **Display**,
+  alongside grouping and ordering where supported. Settings collection filters
+  also use the shared **Filters** menu. Active filters
+  remain visible and can be cleared together.
+  Related work starts collapsed in cards and lists; expand it to inspect individual items.
+- Press `/` outside an input or dialog to focus work filtering. `Ctrl/Cmd+K` opens
+  the global command palette. A compact summary and matching-item count keep the
+  queue's scope visible without dashboard panels above the work.
 - Work search supports `source:GitHub`, `scope:"owner/repo"` (or `repo:`),
   `status:Review`, `kind:pr`, `dev:"Alex Morgan"`, `author:login`,
   `reviewer:login`, `requested:login`, `ci:failed`, and
@@ -150,7 +177,7 @@ without starting the server. Source data in the cache is unencrypted local data.
   a term and double quotes preserve phrases. Suggestions complete fields and
   configured scopes/developers; removable chips show active terms and filters.
   Structured search applies to work records; hierarchy entries use plain text.
-  Display filters still apply, including **Show completed** for closed PRs.
+  Toolbar filters still apply, including **Show completed** for closed PRs.
 - Developer avatars show up to five profiles, keeping the selection visible;
   **More** opens a searchable picker. Large scope/developer dropdowns also have
   search and bounded results. With a developer selected, GitHub cards
@@ -236,8 +263,9 @@ without starting the server. Source data in the cache is unencrypted local data.
   positions. Older index-based hierarchy links must be reopened from their parent
   level. Existing cached deployments without source IDs remain readable, using
   their immutable fields as identity until refreshed.
-- Each delivery refresh resolves release tags and the candidate branch once,
-  before inventory and included-work reads. Comparisons use those immutable SHAs,
+- Each release/candidate inspection resolves its head and baseline refs once,
+  before inventory and included-work reads. The frozen SHAs are checkpointed with
+  continuation state and survive restart. Comparisons use those immutable SHAs,
   including the adjacent published-release baseline. Ref resolution is separate
   from inventory evidence: an inventory failure retains its original commit and
   dependencies while comparisons can still use the newly resolved commit. A
@@ -262,8 +290,8 @@ depends-on: owner/repository#45 @deployed(staging)
 the PR base against the repository default branch observed during PR refresh.
 `@deployed(name)` checks successful GitHub deployments in the PR's repository
 for that environment (case-insensitive). The deployed SHA must equal or have
-the PR head or merged commit among its latest 100 observed commits. Only the
-latest 50 deployments are tracked; if ancestry is unavailable, only exact SHA
+the PR head or merged commit among its latest 100 observed commits. All deployment
+history is backfilled; if ancestry is unavailable, only exact SHA
 matches count. Missing evidence and unknown `@` conditions stay blocked.
 Repeat the declaration on separate lines to require multiple conditions.
 
@@ -274,7 +302,8 @@ tickets and PRs for nesting. Jira native blocking links are also imported.
 Dependency constraints are shown separately from workflow status; unknown
 targets remain unresolved. On the first start with this relationship format,
 Falcon discards the previous snapshot, sync jobs, and observation history.
-Configuration and preferences are retained; run a full refresh to rebuild the cache.
+Configuration and preferences are retained; automatic GitHub updates rebuild its
+cache, while ticket sources can be refreshed manually or through their opt-in switch.
 
 Ordinary HTTP(S) references use complete URL tokens, including Markdown links
 and autolinks. Paths, queries, percent encoding, and case must match a known

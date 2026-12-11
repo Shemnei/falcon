@@ -1,9 +1,17 @@
+use crate::model::{Repository, Snapshot};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
 use std::path::Path;
 
 pub struct Store(Connection);
+
+const CACHE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS cache_records (
+    kind TEXT NOT NULL, scope TEXT NOT NULL, id TEXT NOT NULL,
+    position INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY(kind,scope,id)
+);
+CREATE INDEX IF NOT EXISTS cache_scope ON cache_records(scope,kind,position);
+CREATE TABLE IF NOT EXISTS github_responses (path TEXT PRIMARY KEY, etag TEXT, value TEXT NOT NULL);";
 
 const OBSERVATIONS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS observations (
     id INTEGER PRIMARY KEY,
@@ -50,10 +58,10 @@ impl Store {
         draft.validate()?;
         let snapshot = draft.scoped_snapshot(snapshot);
         let transaction = self.0.transaction()?;
+        Self::write_snapshot(&transaction, &snapshot)?;
         for (key, value) in [
             ("config", serde_json::to_string(&draft.config)?),
             ("preferences", serde_json::to_string(&draft.preferences)?),
-            ("snapshot", serde_json::to_string(&snapshot)?),
             ("sync_jobs", serde_json::to_string(jobs)?),
         ] {
             transaction.execute("INSERT INTO state(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key, value])?;
@@ -80,6 +88,18 @@ impl Store {
             version => anyhow::bail!("Unsupported cache version: {version}"),
         }
         transaction.execute_batch(OBSERVATIONS_SCHEMA)?;
+        transaction.execute_batch(CACHE_SCHEMA)?;
+        // One-way storage migration. Configuration and observation history remain intact.
+        let legacy: Option<String> = transaction
+            .query_row("SELECT value FROM state WHERE key='snapshot'", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if let Some(json) = legacy {
+            let snapshot: Snapshot = serde_json::from_str(&json)?;
+            Self::write_snapshot(&transaction, &snapshot)?;
+            transaction.execute("DELETE FROM state WHERE key='snapshot'", [])?;
+        }
         transaction.execute_batch("CREATE INDEX IF NOT EXISTS observations_time ON observations(observed_at_seconds,observed_at_nanos,id);")?;
         transaction.commit()?;
         Ok(Self(connection))
@@ -101,6 +121,158 @@ impl Store {
         Ok(())
     }
 
+    pub fn load_snapshot(&self) -> Result<Snapshot> {
+        let mut snapshot: Snapshot = self.load("snapshot_meta")?;
+        let mut statement = self
+            .0
+            .prepare("SELECT kind,scope,value FROM cache_records ORDER BY kind,position,scope")?;
+        let rows = statement.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        // Repository metadata must precede its independently stored evidence.
+        let records = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        for (_, _, json) in records.iter().filter(|(kind, _, _)| kind == "repository") {
+            snapshot.repositories.push(serde_json::from_str(json)?);
+        }
+        for (kind, scope, json) in records {
+            match kind.as_str() {
+                "item" => snapshot.items.push(serde_json::from_str(&json)?),
+                "edge" => snapshot.edges.push(serde_json::from_str(&json)?),
+                "release" | "deployment" | "advisory" => {
+                    let repo = snapshot
+                        .repositories
+                        .iter_mut()
+                        .find(|r| r.name == scope)
+                        .context("Orphaned cached repository evidence")?;
+                    match kind.as_str() {
+                        "release" => repo.releases.value.push(serde_json::from_str(&json)?),
+                        "deployment" => repo.deployments.value.push(serde_json::from_str(&json)?),
+                        _ => repo.advisories.value.push(serde_json::from_str(&json)?),
+                    }
+                }
+                "repository" => (),
+                _ => anyhow::bail!("Unknown cache record kind: {kind}"),
+            }
+        }
+        Ok(snapshot)
+    }
+
+    fn write_snapshot(tx: &rusqlite::Transaction<'_>, snapshot: &Snapshot) -> Result<()> {
+        tx.execute_batch("CREATE TEMP TABLE IF NOT EXISTS retained_cache_records (kind TEXT,scope TEXT,id TEXT,PRIMARY KEY(kind,scope,id)); DELETE FROM retained_cache_records;")?;
+        let mut write = tx.prepare_cached("INSERT INTO cache_records(kind,scope,id,position,value) VALUES (?1,?2,?3,?4,?5) ON CONFLICT(kind,scope,id) DO UPDATE SET position=excluded.position,value=excluded.value WHERE position<>excluded.position OR value<>excluded.value")?;
+        let mut retain =
+            tx.prepare_cached("INSERT INTO retained_cache_records VALUES (?1,?2,?3)")?;
+        let mut record =
+            |kind: &str, scope: &str, id: &str, position: usize, json: String| -> Result<()> {
+                write.execute(params![kind, scope, id, position as i64, json])?;
+                retain.execute(params![kind, scope, id])?;
+                Ok(())
+            };
+        for (position, item) in snapshot.items.iter().enumerate() {
+            record(
+                "item",
+                &item.scope,
+                &item.id,
+                position,
+                serde_json::to_string(item)?,
+            )?;
+        }
+        for (position, edge) in snapshot.edges.iter().enumerate() {
+            record(
+                "edge",
+                "",
+                &position.to_string(),
+                position,
+                serde_json::to_string(edge)?,
+            )?;
+        }
+        for (position, repo) in snapshot.repositories.iter().enumerate() {
+            let mut metadata: Repository = repo.clone();
+            metadata.releases.value.clear();
+            metadata.deployments.value.clear();
+            metadata.advisories.value.clear();
+            record(
+                "repository",
+                &repo.name,
+                &repo.name,
+                position,
+                serde_json::to_string(&metadata)?,
+            )?;
+            for (index, release) in repo.releases.value.iter().enumerate() {
+                record(
+                    "release",
+                    &repo.name,
+                    &release.tag,
+                    index,
+                    serde_json::to_string(release)?,
+                )?;
+            }
+            for (index, deployment) in repo.deployments.value.iter().enumerate() {
+                let id = deployment
+                    .id
+                    .map(|id| id.to_string())
+                    .unwrap_or_else(|| format!("legacy:{index}"));
+                record(
+                    "deployment",
+                    &repo.name,
+                    &id,
+                    index,
+                    serde_json::to_string(deployment)?,
+                )?;
+            }
+            for (index, advisory) in repo.advisories.value.iter().enumerate() {
+                record(
+                    "advisory",
+                    &repo.name,
+                    &format!(
+                        "{}:{}:{}",
+                        advisory.id, advisory.ecosystem, advisory.package
+                    ),
+                    index,
+                    serde_json::to_string(advisory)?,
+                )?;
+            }
+        }
+        tx.execute("DELETE FROM cache_records WHERE NOT EXISTS (SELECT 1 FROM retained_cache_records r WHERE r.kind=cache_records.kind AND r.scope=cache_records.scope AND r.id=cache_records.id)", [])?;
+        let metadata = Snapshot {
+            synced_at: snapshot.synced_at.clone(),
+            errors: snapshot.errors.clone(),
+            ..Default::default()
+        };
+        tx.execute("INSERT INTO state(key,value) VALUES ('snapshot_meta',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [serde_json::to_string(&metadata)?])?;
+        Ok(())
+    }
+
+    pub fn github_response(
+        &self,
+        path: &str,
+    ) -> Result<Option<(Option<String>, serde_json::Value)>> {
+        let row: Option<(Option<String>, String)> = self
+            .0
+            .query_row(
+                "SELECT etag,value FROM github_responses WHERE path=?1",
+                [path],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        row.map(|(etag, value)| Ok((etag, serde_json::from_str(&value)?)))
+            .transpose()
+    }
+
+    pub fn save_github_response(
+        &self,
+        path: &str,
+        etag: Option<&str>,
+        value: &serde_json::Value,
+    ) -> Result<()> {
+        self.0.execute("INSERT INTO github_responses(path,etag,value) VALUES (?1,?2,?3) ON CONFLICT(path) DO UPDATE SET etag=excluded.etag,value=excluded.value", params![path,etag,serde_json::to_string(value)?])?;
+        Ok(())
+    }
+
     /// Atomically commit a completed manual run and its cache/job state.
     pub fn commit_observation(
         &mut self,
@@ -113,7 +285,7 @@ impl Store {
             "INSERT INTO observations(observed_at_seconds,observed_at_nanos,snapshot) VALUES (?1,?2,?3)",
             params![observation.observed_at.timestamp(), observation.observed_at.timestamp_subsec_nanos(), json],
         )?;
-        transaction.execute("INSERT INTO state(key,value) VALUES ('snapshot',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [&json])?;
+        Self::write_snapshot(&transaction, &observation.snapshot)?;
         transaction.execute("INSERT INTO state(key,value) VALUES ('sync_jobs',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [serde_json::to_string(jobs)?])?;
         transaction.commit()?;
         Ok(())
@@ -126,12 +298,8 @@ impl Store {
         jobs: &impl Serialize,
     ) -> Result<()> {
         let transaction = self.0.transaction()?;
-        for (key, value) in [
-            ("snapshot", serde_json::to_string(snapshot)?),
-            ("sync_jobs", serde_json::to_string(jobs)?),
-        ] {
-            transaction.execute("INSERT INTO state(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key, value])?;
-        }
+        Self::write_snapshot(&transaction, snapshot)?;
+        transaction.execute("INSERT INTO state(key,value) VALUES ('sync_jobs',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [serde_json::to_string(jobs)?])?;
         transaction.commit()?;
         Ok(())
     }
@@ -192,6 +360,53 @@ mod tests {
     use super::*;
     use crate::{model::*, settings::SettingsDraft};
 
+    #[test]
+    fn record_cache_and_continuation_roll_back_together_without_rewriting_unchanged_records() {
+        let mut store = Store::open(Path::new(":memory:")).unwrap();
+        let snapshot = Snapshot {
+            repositories: vec![Repository {
+                name: "org/repo".into(),
+                releases: Evidence {
+                    value: vec![Release {
+                        tag: "v1".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        store.checkpoint(&snapshot, &vec!["page2"]).unwrap();
+        store.0.execute_batch("CREATE TRIGGER no_release_rewrite BEFORE UPDATE ON cache_records WHEN NEW.kind='release' BEGIN SELECT RAISE(ABORT,'unchanged release rewritten'); END;").unwrap();
+        store.checkpoint(&snapshot, &vec!["page3"]).unwrap();
+        assert_eq!(
+            store.load_snapshot().unwrap().repositories[0]
+                .releases
+                .value[0]
+                .tag,
+            "v1"
+        );
+        store.0.execute_batch("CREATE TRIGGER fail_cursor BEFORE INSERT ON state WHEN NEW.key='sync_jobs' BEGIN SELECT RAISE(ABORT,'cursor write failed'); END;").unwrap();
+        let mut changed = snapshot;
+        changed.repositories[0].releases.value.push(Release {
+            tag: "v2".into(),
+            ..Default::default()
+        });
+        assert!(store.checkpoint(&changed, &vec!["page4"]).is_err());
+        assert_eq!(
+            store.load_snapshot().unwrap().repositories[0]
+                .releases
+                .value
+                .len(),
+            1
+        );
+        assert_eq!(
+            store.load::<Vec<String>>("sync_jobs").unwrap(),
+            vec!["page3"]
+        );
+    }
+
     fn range(start: &str, end: &str) -> crate::metrics::DateRange {
         crate::metrics::Filters {
             start: start.into(),
@@ -236,7 +451,7 @@ mod tests {
         };
         assert!(store.commit_observation(&next, &vec!["Failed"]).is_err());
         assert_eq!(
-            store.load::<Snapshot>("snapshot").unwrap().synced_at,
+            store.load_snapshot().unwrap().synced_at,
             original.snapshot.synced_at
         );
         assert_eq!(
@@ -278,13 +493,7 @@ mod tests {
             .unwrap();
         drop(connection);
         let mut store = Store::open(&path).unwrap();
-        assert!(
-            store
-                .load::<Snapshot>("snapshot")
-                .unwrap()
-                .synced_at
-                .is_empty()
-        );
+        assert!(store.load_snapshot().unwrap().synced_at.is_empty());
         assert!(store.load::<Vec<String>>("sync_jobs").unwrap().is_empty());
         assert_eq!(store.load::<i64>("preferences").unwrap(), 42);
         assert_eq!(store.load::<i64>("config").unwrap(), 24);
@@ -401,10 +610,7 @@ mod tests {
             store.load::<Preferences>("preferences").unwrap(),
             initial.preferences
         );
-        assert_eq!(
-            store.load::<Snapshot>("snapshot").unwrap().errors,
-            snapshot.errors
-        );
+        assert_eq!(store.load_snapshot().unwrap().errors, snapshot.errors);
         assert_eq!(
             store.load::<Vec<String>>("sync_jobs").unwrap(),
             vec!["original cursor"]

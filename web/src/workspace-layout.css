@@ -475,6 +475,82 @@ h1 {
   overflow: auto;
   padding: 20px var(--gutter);
 }
+.inbox-empty {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-block: 20px;
+  color: var(--muted);
+}
+.inbox-table .table-title {
+  display: grid;
+  gap: 2px;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.inbox-table .table-title span {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.inbox-date-label {
+  display: none;
+}
+@media (max-width: 760px) {
+  .inbox-page .work-filterbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    max-height: none;
+    overflow: visible;
+  }
+  .inbox-page .work-search {
+    width: 100%;
+    min-width: 0;
+  }
+  .inbox-page .work-filter-actions {
+    grid-column: 1 / -1;
+    flex-wrap: wrap;
+    overflow: visible;
+    gap: 2px;
+  }
+  .inbox-table,
+  .inbox-table tbody {
+    display: block;
+  }
+  .inbox-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .inbox-table tbody tr {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 5px 12px;
+    padding: 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  .inbox-table tbody:last-child tr:last-child {
+    border-bottom: 0;
+  }
+  .inbox-table tbody :is(td, th) {
+    padding: 0;
+    border: 0;
+    max-width: none;
+  }
+  .inbox-table tr > :is(th, td:nth-child(-n + 2)) {
+    grid-column: 1 / -1;
+  }
+  .inbox-table td:nth-child(4) {
+    font-size: var(--type-meta);
+    color: var(--muted);
+  }
+  .inbox-date-label {
+    display: inline;
+  }
+}
 .review-heading {
   display: flex;
   flex-wrap: wrap;

@@ -1,11 +1,16 @@
 use crate::api::{ApiError, ApiResult, AppState, Notification};
 use axum::{Json, extract::State, http::StatusCode};
 use falcon_core::{model::*, settings::SettingsDraft};
-use falcon_sources::{Connections, DeliveryRead, Job, Scope, ScopeIdentity, ScopeResult, Update};
+use falcon_sources::{
+    Connections, GitHubComponent, GitHubCursor, GitHubJob, GitHubProgress, Job, Scope,
+    ScopeIdentity, ScopeResult, Update,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SyncJob {
+    #[serde(default)]
+    pub github: Option<GitHubProgress>,
     #[serde(default)]
     pub item_id: Option<String>,
     pub identity: ScopeIdentity,
@@ -24,6 +29,8 @@ impl SyncJob {
             && self.scope == job.scope.scope
             && self.item_id.as_deref() == job.item.as_ref().map(|i| i.id.as_str())
             && self.identity == job.identity
+            && self.github.as_ref().map(|g| g.component)
+                == job.github.as_ref().map(|g| g.progress.component)
     }
 }
 
@@ -33,6 +40,7 @@ pub struct Request {
     pub item_id: Option<String>,
     pub scopes: Option<Vec<Scope>>,
     pub full: bool,
+    pub retry_failed: bool,
 }
 
 fn plan_job(
@@ -61,55 +69,190 @@ fn plan_job(
             .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
             .map(|at| (at - chrono::Duration::minutes(5)).to_rfc3339())
     };
-    let delivery = if scope.source != Source::GitHub || item.is_some() {
-        DeliveryRead::None
-    } else if full {
-        DeliveryRead::Full
-    } else if watches_deployments(&runtime.snapshot, &scope.scope) {
-        DeliveryRead::Deployments
-    } else {
-        DeliveryRead::None
-    };
-    let repository = (delivery != DeliveryRead::None)
-        .then(|| {
-            runtime
-                .snapshot
-                .repositories
-                .iter()
-                .find(|r| r.name == scope.scope)
-                .cloned()
-        })
-        .flatten();
     Job {
+        github: None,
         identity,
         item,
         scope,
         since,
-        delivery,
-        repository,
+        repository: None,
     }
 }
 
-fn watches_deployments(snapshot: &Snapshot, repo: &str) -> bool {
-    let targets: std::collections::BTreeSet<_> = snapshot
-        .edges
-        .iter()
-        .filter(|e| {
-            e.relation == Relation::DependsOn
-                && matches!(
-                    e.condition.as_deref().and_then(DependencyCondition::parse),
-                    Some(DependencyCondition::Deployed(_))
-                )
+fn github_jobs(
+    runtime: &crate::api::Runtime,
+    scope: &Scope,
+    identity: &ScopeIdentity,
+    full: bool,
+    background: bool,
+) -> Vec<Job> {
+    let now = chrono::Utc::now().timestamp();
+    GitHubComponent::ALL
+        .into_iter()
+        .filter_map(|component| {
+            let previous = runtime.jobs.iter().find(|j| {
+                j.source == scope.source
+                    && j.scope == scope.scope
+                    && j.identity.work == identity.work
+                    && j.state != "Superseded"
+                    && j.github.as_ref().is_some_and(|g| g.component == component)
+            });
+            let mut progress = previous
+                .and_then(|j| j.github.clone())
+                .unwrap_or(GitHubProgress {
+                    component,
+                    cursor: GitHubCursor::default(),
+                    next_due: 0,
+                });
+            if full {
+                progress.cursor = GitHubCursor::default();
+                progress.next_due = 0;
+            }
+            if !background {
+                progress.cursor.retry_after.clear();
+                progress.next_due = 0;
+            }
+            if background && progress.next_due > now {
+                return None;
+            }
+            let repository = runtime
+                .snapshot
+                .repositories
+                .iter()
+                .find(|r| r.name == scope.scope)
+                .cloned();
+            let target = if component == GitHubComponent::PullRequestDetails {
+                let eligible = |i: &&Item| i.scope == scope.scope && i.source == Source::GitHub;
+                let current = progress.cursor.target.as_ref().and_then(|id| {
+                    runtime
+                        .snapshot
+                        .items
+                        .iter()
+                        .filter(eligible)
+                        .find(|i| &i.id == id)
+                });
+                let target = current.or_else(|| {
+                    runtime
+                        .snapshot
+                        .items
+                        .iter()
+                        .filter(eligible)
+                        .filter(|i| {
+                            if !full
+                                && progress
+                                    .cursor
+                                    .retry_after
+                                    .get(&i.id)
+                                    .is_some_and(|at| *at > now)
+                            {
+                                return false;
+                            }
+                            full || i.raw["githubDetailUpdatedAt"].as_str()
+                                != Some(i.updated_at.as_str())
+                                || (i.source_status == "OPEN"
+                                    && i.raw["githubDetailFetchedAt"].as_i64().unwrap_or(0) + 120
+                                        <= now)
+                        })
+                        .min_by_key(|i| {
+                            (
+                                i.raw["githubDetailUpdatedAt"].is_string(),
+                                i.source_status != "OPEN",
+                                i.raw["githubDetailFetchedAt"].as_i64().unwrap_or(0),
+                            )
+                        })
+                });
+                target?;
+                if current.is_none()
+                    && !full
+                    && let Some(saved) = target.and_then(|i| {
+                        serde_json::from_value::<GitHubCursor>(i.raw["githubDetailCursor"].clone())
+                            .ok()
+                    })
+                {
+                    progress.cursor.page = saved.page;
+                    progress.cursor.phase = saved.phase;
+                    progress.cursor.after = saved.after;
+                    progress.cursor.started = saved.started;
+                    progress.cursor.version = saved.version;
+                    progress.cursor.page_size = saved.page_size;
+                }
+                let version = target.map(|i| format!("{}:{}", i.updated_at, i.raw["headRefOid"]));
+                if progress.cursor.version != version {
+                    progress.cursor.phase = 0;
+                    progress.cursor.page = 1;
+                    progress.cursor.started = None;
+                    progress.cursor.after = None;
+                    progress.cursor.version = version;
+                }
+                progress.cursor.target = target.map(|i| i.id.clone());
+                target.cloned()
+            } else {
+                None
+            };
+            if component == GitHubComponent::ReleaseDetails {
+                let active = progress
+                    .cursor
+                    .target
+                    .as_ref()
+                    .filter(|_| progress.cursor.started.is_some())
+                    .and_then(|tag| {
+                        repository
+                            .as_ref()?
+                            .releases
+                            .value
+                            .iter()
+                            .find(|r| &r.tag == tag)
+                    });
+                let release = active.or_else(|| {
+                    repository.as_ref().and_then(|r| {
+                        r.releases
+                            .value
+                            .iter()
+                            .filter(|r| {
+                                if progress
+                                    .cursor
+                                    .retry_after
+                                    .get(&r.tag)
+                                    .is_some_and(|at| *at > now)
+                                {
+                                    return false;
+                                }
+                                full || r
+                                    .resolved_commit
+                                    .status
+                                    .last_success()
+                                    .and_then(|at| at.parse::<chrono::DateTime<chrono::Utc>>().ok())
+                                    .is_none_or(|at| at.timestamp() + 3600 <= now)
+                                    || !r.inventory.status.is_fresh()
+                                    || (repository.as_ref().is_some_and(|repo| {
+                                        repo.releases
+                                            .value
+                                            .last()
+                                            .is_some_and(|last| last.tag != r.tag)
+                                    }) && !r.pull_requests.status.is_fresh())
+                            })
+                            .min_by_key(|r| r.resolved_commit.status.last_success().unwrap_or(""))
+                    })
+                });
+                let tag = release?.tag.clone();
+                if active.is_none()
+                    && let Some(saved) = progress.cursor.continuations.remove(&tag)
+                {
+                    progress.cursor.phase = saved["phase"].as_u64().unwrap_or_default() as usize;
+                    progress.cursor.data = saved["data"].clone();
+                }
+                progress.cursor.target = Some(tag);
+            }
+            Some(Job {
+                github: Some(GitHubJob { progress, target }),
+                identity: identity.clone(),
+                item: None,
+                scope: scope.clone(),
+                since: None,
+                repository,
+            })
         })
-        .map(|e| e.to.as_str())
-        .collect();
-    !targets.is_empty()
-        && snapshot.items.iter().any(|i| {
-            i.source == Source::GitHub
-                && i.kind == Kind::PullRequest
-                && i.scope == repo
-                && targets.contains(i.id.as_str())
-        })
+        .collect()
 }
 
 pub async fn start(
@@ -136,7 +279,15 @@ async fn launch(state: AppState, request: Request, record_history: bool) -> ApiR
             ));
         }
         runtime.config.validate()?;
-        if request.item_id.is_some() && (request.scopes.is_some() || request.full) {
+        if request.full && request.retry_failed {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Choose reconciliation or retry, not both".into(),
+            ));
+        }
+        if request.item_id.is_some()
+            && (request.scopes.is_some() || request.full || request.retry_failed)
+        {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
                 "Choose an item or scopes, not both".into(),
@@ -178,27 +329,23 @@ async fn launch(state: AppState, request: Request, record_history: bool) -> ApiR
         let connections = Connections::new(&runtime.config);
         let jobs: Vec<_> = selected
             .into_iter()
-            .map(|scope| {
+            .flat_map(|scope| {
                 let identity = connections.get(&scope).expect("selected scope").clone();
-                let mut job = plan_job(&runtime, scope, identity, item.clone(), request.full);
-                // A one-repository background rotation can run every 30 seconds.
-                // Pace deployment fan-out separately from incremental work reads.
-                if !record_history
-                    && job.delivery == DeliveryRead::Deployments
-                    && job
-                        .repository
-                        .as_ref()
-                        .and_then(|r| r.deployments.status.last_success())
-                        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-                        .is_some_and(|at| {
-                            chrono::Utc::now().signed_duration_since(at)
-                                < chrono::Duration::minutes(5)
-                        })
-                {
-                    job.delivery = DeliveryRead::None;
-                    job.repository = None;
+                if scope.source == Source::GitHub && item.is_none() {
+                    let mut jobs =
+                        github_jobs(&runtime, &scope, &identity, request.full, !record_history);
+                    if request.retry_failed {
+                        jobs.retain(|job| {
+                            runtime.jobs.iter().any(|record| {
+                                record.matches(job)
+                                    && matches!(record.state.as_str(), "Failed" | "Partial")
+                            })
+                        });
+                    }
+                    return jobs;
                 }
-                job
+                let job = plan_job(&runtime, scope, identity, item.clone(), request.full);
+                vec![job]
             })
             .collect();
         for job in &jobs {
@@ -206,6 +353,8 @@ async fn launch(state: AppState, request: Request, record_history: bool) -> ApiR
                 j.source == job.scope.source
                     && j.scope == job.scope.scope
                     && j.item_id == request.item_id
+                    && j.github.as_ref().map(|g| g.component)
+                        == job.github.as_ref().map(|g| g.progress.component)
             }) {
                 status.state = "Queued".into();
                 status.error = None;
@@ -213,9 +362,11 @@ async fn launch(state: AppState, request: Request, record_history: bool) -> ApiR
                     status.last_success = None;
                 }
                 status.identity = job.identity.clone();
+                status.github = job.github.as_ref().map(|g| g.progress.clone());
                 status.delivery_revoked = false;
             } else {
                 runtime.jobs.push(SyncJob {
+                    github: job.github.as_ref().map(|g| g.progress.clone()),
                     item_id: request.item_id.clone(),
                     identity: job.identity.clone(),
                     delivery_revoked: false,
@@ -318,12 +469,99 @@ pub(crate) fn complete_job(
         match result {
             Err(e) => {
                 error = Some(format!("{e:#}"));
+                if let Some(plan) = &job.github {
+                    fn failed<T>(error: &anyhow::Error) -> ComponentOutcome<T> {
+                        ComponentOutcome::Failed(format!("{error:#}"))
+                    }
+                    let mut observation = RepositoryObservation::default();
+                    if plan.progress.component == GitHubComponent::PullRequestDetails
+                        && let Some(target) = &plan.target
+                        && let Some(item) = runtime
+                            .snapshot
+                            .items
+                            .iter_mut()
+                            .find(|i| i.id == target.id)
+                    {
+                        item.raw["githubDetailError"] = serde_json::json!(format!("{e:#}"));
+                        item.raw["githubDetailCursor"] =
+                            serde_json::to_value(&plan.progress.cursor).expect("GitHub cursor");
+                    }
+                    match plan.progress.component {
+                        GitHubComponent::Releases => observation.releases = failed(&e),
+                        GitHubComponent::Upcoming => observation.upcoming = failed(&e),
+                        GitHubComponent::Deployments => observation.deployments = failed(&e),
+                        GitHubComponent::Advisories => observation.advisories = failed(&e),
+                        GitHubComponent::ReleaseDetails => {
+                            if let Some(tag) = &plan.progress.cursor.target {
+                                let mut entry = ReleaseObservation {
+                                    tag: tag.clone(),
+                                    ..Default::default()
+                                };
+                                if let Some(old) = job
+                                    .repository
+                                    .as_ref()
+                                    .and_then(|r| r.releases.value.iter().find(|r| &r.tag == tag))
+                                {
+                                    entry.url = old.url.clone();
+                                    entry.published_at = old.published_at.clone();
+                                }
+                                match plan.progress.cursor.phase {
+                                    0 => entry.resolved_commit = failed(&e),
+                                    1 | 2 => entry.inventory = failed(&e),
+                                    _ => entry.pull_requests = failed(&e),
+                                }
+                                observation.releases = ComponentOutcome::Fresh(vec![entry]);
+                                observation.merge_releases = true;
+                            }
+                        }
+                        _ => (),
+                    }
+                    let accepts_candidate = plan.progress.component != GitHubComponent::Upcoming
+                        || (connections.accepts_delivery(&job.scope, &job.identity)
+                            && !runtime
+                                .jobs
+                                .iter()
+                                .find(|r| r.matches(job))
+                                .is_none_or(|r| r.delivery_revoked));
+                    if let Some(repo) = runtime
+                        .snapshot
+                        .repositories
+                        .iter_mut()
+                        .find(|r| r.name == job.scope.scope)
+                        .filter(|_| accepts_candidate)
+                    {
+                        repo.observe(observation, &chrono::Utc::now().to_rfc3339());
+                        runtime.delivery_revision += 1;
+                    }
+                    runtime.data_revision += 1;
+                }
                 "Failed"
             }
             Ok(mut result) => {
                 let mut errors = Vec::new();
+                // A detail response cannot roll a newer discovery observation back.
+                if job
+                    .github
+                    .as_ref()
+                    .is_some_and(|g| g.progress.component == GitHubComponent::PullRequestDetails)
+                {
+                    let superseded = result.items.iter().any(|item| {
+                        runtime.snapshot.items.iter().any(|current| {
+                            current.id == item.id
+                                && (current.updated_at != item.updated_at
+                                    || current.raw["headRefOid"] != item.raw["headRefOid"])
+                        })
+                    });
+                    if superseded {
+                        result.items.clear();
+                        if let Some(progress) = &mut result.github {
+                            progress.cursor = GitHubCursor::default();
+                            progress.next_due = 0;
+                        }
+                    }
+                }
                 if let Some(repository) = &mut result.repository {
-                    if job.delivery == DeliveryRead::Full
+                    if !matches!(repository.upcoming, ComponentOutcome::NotRequested)
                         && (!connections.accepts_delivery(&job.scope, &job.identity)
                             || runtime
                                 .jobs
@@ -335,9 +573,74 @@ pub(crate) fn complete_job(
                         errors.push("Upcoming configuration changed; candidate result discarded. Refresh delivery to fetch the current candidate".into());
                     }
                     runtime.delivery_revision += 1;
+                    let mut observed = Repository::default();
+                    observed.observe(repository.clone(), started);
+                    errors.extend(observed.errors());
+                }
+                let mut progress = result.github.take();
+                if progress
+                    .as_ref()
+                    .is_some_and(|p| p.component == GitHubComponent::Upcoming)
+                    && (!connections.accepts_delivery(&job.scope, &job.identity)
+                        || runtime
+                            .jobs
+                            .iter()
+                            .find(|r| r.matches(job))
+                            .is_none_or(|r| r.delivery_revoked))
+                    && let Some(progress) = &mut progress
+                {
+                    progress.cursor = GitHubCursor::default();
+                    progress.next_due = 0;
                 }
                 merge(&mut runtime.snapshot, &job.scope, result);
-                if job.item.is_none() && job.scope.source == Source::GitHub {
+                if let Some(mut progress) = progress {
+                    if progress.cursor.full_scan && progress.cursor.started.is_none() {
+                        let seen: std::collections::BTreeSet<_> =
+                            progress.cursor.seen.iter().map(String::as_str).collect();
+                        if progress.component == GitHubComponent::PullRequests {
+                            runtime.snapshot.items.retain(|i| {
+                                i.source != Source::GitHub
+                                    || i.scope != job.scope.scope
+                                    || seen.contains(i.id.as_str())
+                            });
+                        }
+                        if let Some(repo) = runtime
+                            .snapshot
+                            .repositories
+                            .iter_mut()
+                            .find(|r| r.name == job.scope.scope)
+                        {
+                            match progress.component {
+                                GitHubComponent::Releases => repo
+                                    .releases
+                                    .value
+                                    .retain(|r| seen.contains(r.tag.as_str())),
+                                GitHubComponent::Deployments => {
+                                    repo.deployments.value.retain(|d| {
+                                        d.id.is_some_and(|id| {
+                                            seen.contains(id.to_string().as_str())
+                                        })
+                                    })
+                                }
+                                GitHubComponent::Advisories => repo.advisories.value.retain(|a| {
+                                    seen.contains(
+                                        format!("{}:{}:{}", a.id, a.ecosystem, a.package).as_str(),
+                                    )
+                                }),
+                                _ => (),
+                            }
+                        }
+                    }
+                    // Seen IDs are only needed while a reconciliation is in flight.
+                    if progress.cursor.started.is_none() {
+                        progress.cursor.seen.clear();
+                    }
+                    if let Some(record) = job_record(runtime, job) {
+                        record.github = Some(progress);
+                    }
+                }
+                if job.github.is_none() && job.item.is_none() && job.scope.source == Source::GitHub
+                {
                     errors.extend(
                         runtime
                             .snapshot
@@ -363,6 +666,48 @@ pub(crate) fn complete_job(
         record.error = error;
         if matches!(status, "Succeeded" | "Partial") {
             record.last_success = Some(started.into());
+        }
+        if status == "Failed"
+            && let Some(progress) = &mut record.github
+        {
+            let now = chrono::Utc::now().timestamp();
+            progress.next_due = (now + 60).max(falcon_sources::github_cooldown_until());
+            let size = if progress.cursor.page_size == 0 {
+                25
+            } else {
+                progress.cursor.page_size
+            };
+            if size > 5
+                && matches!(
+                    progress.component,
+                    GitHubComponent::PullRequests
+                        | GitHubComponent::Releases
+                        | GitHubComponent::Advisories
+                )
+            {
+                progress.cursor.page = (progress.cursor.page.max(1) - 1) * size / 5 + 1;
+                progress.cursor.page_size = 5;
+            }
+            if progress.component == GitHubComponent::PullRequestDetails {
+                if let Some(target) = progress.cursor.target.take() {
+                    progress.cursor.retry_after.insert(target, now + 300);
+                }
+                progress.cursor.phase = 0;
+                progress.cursor.started = None;
+                progress.cursor.after = None;
+                progress.cursor.page = 1;
+                progress.next_due = falcon_sources::github_cooldown_until().max(now);
+            }
+            if progress.component == GitHubComponent::ReleaseDetails {
+                if let Some(target) = progress.cursor.target.take() {
+                    progress.cursor.continuations.insert(target.clone(), serde_json::json!({"phase":progress.cursor.phase,"data":progress.cursor.data}));
+                    progress.cursor.retry_after.insert(target, now + 300);
+                }
+                progress.cursor.phase = 0;
+                progress.cursor.data = serde_json::Value::Null;
+                progress.cursor.started = None;
+                progress.next_due = falcon_sources::github_cooldown_until().max(now);
+            }
         }
     }
     status
@@ -392,6 +737,9 @@ fn finish_refresh(worker: &AppState, jobs: &[Job], record_history: bool, panicke
         .iter()
         .filter(|j| {
             j.state == "Failed"
+                && j.github
+                    .as_ref()
+                    .is_none_or(|g| g.component == GitHubComponent::PullRequests)
                 && falcon_sources::scopes(&runtime.config).contains(&Scope {
                     source: j.source,
                     scope: j.scope.clone(),
@@ -455,6 +803,25 @@ fn checkpoint(state: &AppState) {
 }
 
 pub fn merge(snapshot: &mut Snapshot, scope: &Scope, result: ScopeResult) {
+    let mut result = result;
+    // Discovery patches must not erase separately fetched evidence.
+    if scope.source == Source::GitHub {
+        for item in &mut result.items {
+            if let Some(previous) = snapshot.items.iter().find(|old| old.id == item.id) {
+                let mut raw = previous.raw.clone();
+                if let (Some(old), Some(patch)) = (raw.as_object_mut(), item.raw.as_object()) {
+                    old.extend(patch.clone());
+                    item.raw = raw;
+                }
+                if item.ci.is_none() {
+                    item.ci = previous.ci.clone();
+                }
+                if item.merge_status.is_none() {
+                    item.merge_status = previous.merge_status.clone();
+                }
+            }
+        }
+    }
     let ids: std::collections::BTreeSet<_> = result.items.iter().map(|i| i.id.as_str()).collect();
     snapshot.items.retain(|item| {
         !(item.source == scope.source
@@ -494,23 +861,57 @@ pub async fn background_put(
     Ok(StatusCode::NO_CONTENT)
 }
 
+pub async fn github_put(
+    State(state): State<AppState>,
+    Json(enabled): Json<bool>,
+) -> ApiResult<StatusCode> {
+    let mut runtime = state.runtime.lock().expect("runtime lock");
+    if enabled {
+        runtime.require_live_sources()?;
+    }
+    runtime.store.save("github_refresh", &enabled)?;
+    runtime.github_refresh = enabled;
+    runtime.refresh_revision += 1;
+    drop(runtime);
+    let _ = state.events.send(Notification::Change);
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub fn spawn_background(state: AppState) {
     if state.runtime.lock().expect("runtime lock").demo_mode {
         return;
     }
     tokio::spawn(async move {
         let mut previous = None;
+        let mut next_ticket = 0;
         loop {
             tokio::select! {
                 _ = state.shutdown.cancelled() => break,
-                _ = tokio::time::sleep(std::time::Duration::from_secs(30)) => {}
+                _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
             }
             let scope = {
                 let runtime = state.runtime.lock().expect("runtime lock");
-                if !runtime.background_refresh || runtime.syncing {
+                if runtime.syncing {
                     continue;
                 }
-                let scopes = falcon_sources::scopes(&runtime.config);
+                let scopes = falcon_sources::scopes(&runtime.config)
+                    .into_iter()
+                    .filter(|scope| {
+                        if scope.source == Source::GitHub {
+                            if !runtime.github_refresh {
+                                return false;
+                            }
+                            let identity = Connections::new(&runtime.config)
+                                .get(scope)
+                                .cloned()
+                                .expect("configured scope");
+                            !github_jobs(&runtime, scope, &identity, false, true).is_empty()
+                        } else {
+                            runtime.background_refresh
+                                && chrono::Utc::now().timestamp() >= next_ticket
+                        }
+                    })
+                    .collect::<Vec<_>>();
                 next_scope(&scopes, previous.as_ref())
             };
             if let Some(scope) = scope
@@ -525,6 +926,9 @@ pub fn spawn_background(state: AppState) {
                 .await
                 .is_ok()
             {
+                if scope.source != Source::GitHub {
+                    next_ticket = chrono::Utc::now().timestamp() + 30;
+                }
                 previous = Some(scope);
             }
         }
@@ -544,6 +948,264 @@ fn next_scope(scopes: &[Scope], previous: Option<&Scope>) -> Option<Scope> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn github_runtime() -> crate::api::Runtime {
+        let mut runtime = crate::api::Runtime::new(
+            falcon_core::store::Store::open(std::path::Path::new(":memory:")).unwrap(),
+        )
+        .unwrap();
+        runtime.config.repositories = vec!["org/repo".into()];
+        runtime
+    }
+
+    fn planned(runtime: &crate::api::Runtime) -> Vec<Job> {
+        let scope = Scope {
+            source: Source::GitHub,
+            scope: "org/repo".into(),
+        };
+        let connections = Connections::new(&runtime.config);
+        github_jobs(
+            runtime,
+            &scope,
+            connections.get(&scope).unwrap(),
+            false,
+            true,
+        )
+    }
+
+    fn queue(runtime: &mut crate::api::Runtime, job: &Job) {
+        runtime.jobs.push(SyncJob {
+            github: job.github.as_ref().map(|g| g.progress.clone()),
+            item_id: None,
+            identity: job.identity.clone(),
+            delivery_revoked: false,
+            source: Source::GitHub,
+            scope: "org/repo".into(),
+            state: "Running".into(),
+            last_success: None,
+            error: None,
+        });
+    }
+
+    #[test]
+    fn failed_release_detail_defers_only_its_target_and_preserves_its_request() {
+        let mut runtime = github_runtime();
+        runtime.snapshot.repositories.push(Repository {
+            name: "org/repo".into(),
+            releases: Evidence {
+                value: vec![
+                    Release {
+                        tag: "v2".into(),
+                        ..Default::default()
+                    },
+                    Release {
+                        tag: "v1".into(),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let mut job = planned(&runtime)
+            .into_iter()
+            .find(|j| {
+                j.github.as_ref().unwrap().progress.component == GitHubComponent::ReleaseDetails
+            })
+            .unwrap();
+        let cursor = &mut job.github.as_mut().unwrap().progress.cursor;
+        cursor.phase = 3;
+        cursor.started = Some("started".into());
+        cursor.data = serde_json::json!({"comparison_page":4});
+        let target = cursor.target.clone().unwrap();
+        queue(&mut runtime, &job);
+        complete_job(
+            &mut runtime,
+            &job,
+            Err(anyhow::anyhow!("HTTP 502")),
+            "start",
+        );
+        let cursor = &runtime.jobs[0].github.as_ref().unwrap().cursor;
+        assert_eq!(cursor.continuations[&target]["data"]["comparison_page"], 4);
+        let next = planned(&runtime)
+            .into_iter()
+            .find(|j| {
+                j.github.as_ref().unwrap().progress.component == GitHubComponent::ReleaseDetails
+            })
+            .unwrap();
+        assert_ne!(
+            next.github.unwrap().progress.cursor.target.as_ref(),
+            Some(&target)
+        );
+    }
+
+    #[test]
+    fn first_launch_initializes_independent_components_and_pause_survives_restart() {
+        let runtime = github_runtime();
+        assert!(runtime.github_refresh);
+        assert!(!runtime.background_refresh);
+        let jobs = planned(&runtime);
+        for component in [
+            GitHubComponent::PullRequests,
+            GitHubComponent::Releases,
+            GitHubComponent::Upcoming,
+            GitHubComponent::Deployments,
+            GitHubComponent::Advisories,
+        ] {
+            assert!(
+                jobs.iter()
+                    .any(|j| j.github.as_ref().unwrap().progress.component == component)
+            );
+        }
+        runtime.store.save("github_refresh", &false).unwrap();
+        assert!(
+            !crate::api::Runtime::new(runtime.store)
+                .unwrap()
+                .github_refresh
+        );
+    }
+
+    #[test]
+    fn page_patch_and_cursor_survive_restart_and_only_finished_reconciliation_removes_missing_records()
+     {
+        let mut runtime = github_runtime();
+        let job = planned(&runtime)
+            .into_iter()
+            .find(|j| j.github.as_ref().unwrap().progress.component == GitHubComponent::Releases)
+            .unwrap();
+        queue(&mut runtime, &job);
+        runtime.snapshot.repositories.push(Repository {
+            name: "org/repo".into(),
+            releases: Evidence {
+                value: vec![Release {
+                    tag: "old".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let result = |finished| {
+            let mut progress = job.github.as_ref().unwrap().progress.clone();
+            progress.cursor.full_scan = true;
+            progress.cursor.seen = vec!["new".into()];
+            progress.cursor.page = 2;
+            progress.cursor.started = if finished {
+                None
+            } else {
+                Some("2026-01-01T00:00:00Z".into())
+            };
+            ScopeResult {
+                items: vec![],
+                incremental: true,
+                github: Some(progress),
+                repository: Some(RepositoryObservation {
+                    releases: ComponentOutcome::Fresh(vec![ReleaseObservation {
+                        tag: "new".into(),
+                        ..Default::default()
+                    }]),
+                    merge_releases: true,
+                    ..Default::default()
+                }),
+            }
+        };
+        complete_job(&mut runtime, &job, Ok(result(false)), "start");
+        assert_eq!(runtime.snapshot.repositories[0].releases.value.len(), 2);
+        runtime.store.save("config", &runtime.config).unwrap();
+        runtime
+            .store
+            .checkpoint(&runtime.snapshot, &runtime.jobs)
+            .unwrap();
+        let mut reopened = crate::api::Runtime::new(runtime.store).unwrap();
+        assert_eq!(reopened.jobs[0].github.as_ref().unwrap().cursor.page, 2);
+        assert_eq!(reopened.snapshot.repositories[0].releases.value.len(), 2);
+        complete_job(&mut reopened, &job, Ok(result(true)), "end");
+        assert_eq!(reopened.snapshot.repositories[0].releases.value.len(), 1);
+        assert_eq!(
+            reopened.snapshot.repositories[0].releases.value[0].tag,
+            "new"
+        );
+    }
+
+    #[test]
+    fn failed_pr_component_keeps_release_jobs_due_and_preserves_its_watermark() {
+        let mut runtime = github_runtime();
+        let job = planned(&runtime)
+            .into_iter()
+            .find(|j| {
+                j.github.as_ref().unwrap().progress.component == GitHubComponent::PullRequests
+            })
+            .unwrap();
+        queue(&mut runtime, &job);
+        complete_job(
+            &mut runtime,
+            &job,
+            Err(anyhow::anyhow!("HTTP 502")),
+            "start",
+        );
+        let progress = runtime.jobs[0].github.as_ref().unwrap();
+        assert!(progress.cursor.last_success.is_none());
+        assert_eq!(progress.cursor.page_size, 5);
+        let jobs = planned(&runtime);
+        assert!(jobs.iter().any(|j| j.github.as_ref().unwrap().progress.component == GitHubComponent::Releases));
+        assert!(!jobs.iter().any(
+            |j| j.github.as_ref().unwrap().progress.component == GitHubComponent::PullRequests
+        ));
+    }
+
+    #[test]
+    fn discovery_patch_keeps_enrichment_and_branch_change_restarts_only_candidate() {
+        let mut runtime = github_runtime();
+        let item: Item = serde_json::from_value(serde_json::json!({"id":"github:org/repo#1","key":"org/repo#1","scope":"org/repo","source":"GitHub","kind":"PullRequest","title":"Old","url":"","stage":"Review","source_status":"OPEN","people":["author","reviewer"],"description":"","updated_at":"old","ci":"Passed","merge_status":"CLEAN","raw":{"comments":[{"body":"keep"}],"reviews":[{"author":{"login":"reviewer"}}]}})).unwrap();
+        runtime.snapshot.items.push(item.clone());
+        let mut patch = item;
+        patch.updated_at = "new".into();
+        patch.ci = None;
+        patch.merge_status = None;
+        patch.raw = serde_json::json!({"number":1});
+        merge(
+            &mut runtime.snapshot,
+            &Scope {
+                source: Source::GitHub,
+                scope: "org/repo".into(),
+            },
+            ScopeResult {
+                items: vec![patch],
+                incremental: true,
+                github: None,
+                repository: None,
+            },
+        );
+        assert_eq!(runtime.snapshot.items[0].raw["comments"][0]["body"], "keep");
+        assert_eq!(runtime.snapshot.items[0].ci.as_deref(), Some("Passed"));
+        let job = planned(&runtime)
+            .into_iter()
+            .find(|j| j.github.as_ref().unwrap().progress.component == GitHubComponent::Upcoming)
+            .unwrap();
+        queue(&mut runtime, &job);
+        runtime.jobs[0].github.as_mut().unwrap().cursor.phase = 3;
+        runtime.jobs[0].github.as_mut().unwrap().cursor.started = Some("started".into());
+        runtime
+            .config
+            .release_branches
+            .insert("org/repo".into(), "release".into());
+        runtime.store.save("config", &runtime.config).unwrap();
+        runtime
+            .store
+            .checkpoint(&runtime.snapshot, &runtime.jobs)
+            .unwrap();
+        let reopened = crate::api::Runtime::new(runtime.store).unwrap();
+        assert_eq!(reopened.jobs[0].github.as_ref().unwrap().cursor.phase, 0);
+        assert!(
+            reopened.jobs[0]
+                .github
+                .as_ref()
+                .unwrap()
+                .cursor
+                .started
+                .is_none()
+        );
+    }
 
     #[test]
     fn persisted_work_identity_reuses_cursor_across_branch_changes_and_restart() {
@@ -576,6 +1238,7 @@ mod tests {
             source: scope.source,
             scope: scope.scope.clone(),
             state: "Partial".into(),
+            github: None,
             last_success: Some("2026-11-01T12:00:00Z".into()),
             error: Some("delivery failed".into()),
         });
@@ -599,7 +1262,7 @@ mod tests {
         assert_ne!(current.delivery, identity.delivery);
         let job = plan_job(&reopened, scope.clone(), current, None, false);
         assert_eq!(job.since.as_deref(), Some("2026-11-01T11:55:00+00:00"));
-        assert_eq!(job.delivery, DeliveryRead::None);
+        assert!(job.github.is_none());
 
         // A cross-scope declaration watches its prerequisite repository, not its author.
         reopened.snapshot.edges.push(Edge {
@@ -610,9 +1273,8 @@ mod tests {
             evidence: String::new(),
         });
         let watched = plan_job(&reopened, scope.clone(), job.identity.clone(), None, false);
-        assert_eq!(watched.delivery, DeliveryRead::Deployments);
+        assert!(watched.github.is_none());
         assert_eq!(watched.since, job.since);
-        assert!(!watches_deployments(&reopened.snapshot, "other/repo"));
         let single = plan_job(
             &reopened,
             scope.clone(),
@@ -620,7 +1282,7 @@ mod tests {
             Some(reopened.snapshot.items[0].clone()),
             false,
         );
-        assert_eq!(single.delivery, DeliveryRead::None);
+        assert!(single.github.is_none());
 
         // Membership removal invalidates the same persisted identity on restart.
         reopened.config.repositories.clear();
@@ -663,6 +1325,7 @@ mod tests {
                 source,
                 scope: scope.scope.clone(),
                 state: "Running".into(),
+                github: None,
                 last_success: Some("2026-11-01T12:00:00Z".into()),
                 error: None,
             });
@@ -721,6 +1384,7 @@ mod tests {
                 source: Source::GitHub,
                 scope: "org/repo".into(),
                 state: "Partial".into(),
+                github: None,
                 last_success: Some("work-read-completed".into()),
                 error: Some("advisories: forbidden".into()),
                 identity,
@@ -802,6 +1466,7 @@ mod tests {
                     source: Source::GitHub,
                     scope: "org/repo".into(),
                     state: "Running".into(),
+                    github: None,
                     last_success: None,
                     error: None,
                 });
@@ -813,7 +1478,7 @@ mod tests {
             let runtime = state.runtime.lock().unwrap();
             assert!(!runtime.syncing);
             assert_eq!(runtime.status, "Refresh interrupted");
-            let cached: Snapshot = runtime.store.load("snapshot").unwrap();
+            let cached = runtime.store.load_snapshot().unwrap();
             assert_eq!(cached.synced_at, runtime.snapshot.synced_at);
             assert!(!cached.synced_at.is_empty());
             assert_eq!(cached.items[0].title, "Completed scope cache");
@@ -870,7 +1535,7 @@ mod tests {
             .unwrap();
             let history = runtime.store.observations(&range).unwrap();
             assert_eq!(history.len(), expected_observations);
-            let cached: Snapshot = runtime.store.load("snapshot").unwrap();
+            let cached = runtime.store.load_snapshot().unwrap();
             assert!(!cached.synced_at.is_empty());
             assert_eq!(cached.synced_at, runtime.snapshot.synced_at);
             let jobs: Vec<SyncJob> = runtime.store.load("sync_jobs").unwrap();

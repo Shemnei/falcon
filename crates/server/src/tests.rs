@@ -58,6 +58,7 @@ async fn delivery_merge_checkpoint_and_api_preserve_failed_evidence_and_expose_s
             &mut runtime.snapshot,
             &scope,
             falcon_sources::ScopeResult {
+                github: None,
                 items: vec![],
                 incremental: false,
                 repository: Some(RepositoryObservation {
@@ -103,6 +104,7 @@ async fn delivery_merge_checkpoint_and_api_preserve_failed_evidence_and_expose_s
             &mut runtime.snapshot,
             &scope,
             falcon_sources::ScopeResult {
+                github: None,
                 items: vec![],
                 incremental: false,
                 repository: Some(RepositoryObservation {
@@ -128,7 +130,7 @@ async fn delivery_merge_checkpoint_and_api_preserve_failed_evidence_and_expose_s
             .store
             .checkpoint(&snapshot, &Vec::<crate::sync::SyncJob>::new())
             .unwrap();
-        runtime.snapshot = runtime.store.load("snapshot").unwrap();
+        runtime.snapshot = runtime.store.load_snapshot().unwrap();
     }
     let (_, persisted) = call(&state, "GET", "/api/state", Value::Null).await;
     let repo = &persisted["data"]["snapshot"]["repositories"][0];
@@ -181,6 +183,7 @@ async fn delivery_merge_checkpoint_and_api_preserve_failed_evidence_and_expose_s
             &mut runtime.snapshot,
             &scope,
             falcon_sources::ScopeResult {
+                github: None,
                 items: vec![],
                 incremental: true,
                 repository: None,
@@ -222,6 +225,7 @@ async fn delivery_merge_checkpoint_and_api_preserve_failed_evidence_and_expose_s
             &mut runtime.snapshot,
             &scope,
             falcon_sources::ScopeResult {
+                github: None,
                 items: vec![],
                 incremental: false,
                 repository: Some(RepositoryObservation {
@@ -324,7 +328,7 @@ async fn delivery_api_uses_one_package_identity_from_persisted_inventory_evidenc
             .store
             .checkpoint(&snapshot, &Vec::<crate::sync::SyncJob>::new())
             .unwrap();
-        runtime.snapshot = runtime.store.load("snapshot").unwrap();
+        runtime.snapshot = runtime.store.load_snapshot().unwrap();
     }
     let (status, result) = call(&state, "GET", "/api/delivery", Value::Null).await;
     assert_eq!(status, StatusCode::OK);
@@ -866,6 +870,7 @@ async fn metrics_ignore_partial_checkpoints_after_reopen_and_cache_only_refreshe
         item.raw["isDraft"] = json!(false);
         let snapshot = runtime.snapshot.clone();
         runtime.jobs = vec![crate::sync::SyncJob {
+            github: None,
             item_id: None,
             delivery_revoked: false,
             identity: falcon_sources::Connections::new(&runtime.config)
@@ -1526,6 +1531,7 @@ async fn assert_branch_settings_fence_late_candidates(job_state: &str, restore_b
             .unwrap()
             .clone();
         runtime.jobs.push(crate::sync::SyncJob {
+            github: None,
             item_id: None,
             identity: identity.clone(),
             delivery_revoked: false,
@@ -1537,11 +1543,11 @@ async fn assert_branch_settings_fence_late_candidates(job_state: &str, restore_b
         });
         runtime.syncing = true;
         let job = Job {
+            github: None,
             identity,
             scope: scope.clone(),
             item: None,
             since: None,
-            delivery: falcon_sources::DeliveryRead::Full,
             repository: Some(runtime.snapshot.repositories[0].clone()),
         };
         (job, serde_json::to_value(&runtime.snapshot).unwrap())
@@ -1567,7 +1573,7 @@ async fn assert_branch_settings_fence_late_candidates(job_state: &str, restore_b
     assert_eq!(saved["delivery"]["revision"], 1);
     {
         let runtime = state.runtime.lock().unwrap();
-        let persisted: Snapshot = runtime.store.load("snapshot").unwrap();
+        let persisted = runtime.store.load_snapshot().unwrap();
         let repo = serde_json::to_value(&persisted.repositories[0]).unwrap();
         for component in ["releases", "advisories", "deployments", "notes"] {
             assert_eq!(repo[component], before["repositories"][0][component]);
@@ -1610,6 +1616,7 @@ async fn assert_branch_settings_fence_late_candidates(job_state: &str, restore_b
         let mut item = runtime.snapshot.items[0].clone();
         item.title = "Valid late PR".into();
         let result = ScopeResult {
+            github: None,
             items: vec![item],
             incremental: false,
             repository: Some(RepositoryObservation {
@@ -1677,6 +1684,7 @@ async fn assert_branch_settings_fence_late_candidates(job_state: &str, restore_b
                 &mut runtime,
                 &job,
                 Ok(ScopeResult {
+                    github: None,
                     items: vec![],
                     incremental: true,
                     repository: Some(RepositoryObservation {
@@ -1747,6 +1755,7 @@ async fn assert_settings_discard_late_work(job_state: &str) {
                 ..Default::default()
             });
             runtime.jobs.push(crate::sync::SyncJob {
+                github: None,
                 identity: identity.clone(),
                 delivery_revoked: false,
                 item_id: None,
@@ -1779,18 +1788,15 @@ async fn assert_settings_discard_late_work(job_state: &str) {
             assert_eq!(runtime.jobs[0].state, "Superseded");
             assert!(runtime.jobs[0].last_success.is_none());
             let job = Job {
+                github: None,
                 identity,
                 scope,
                 item: None,
                 since: None,
-                delivery: if source == Source::GitHub {
-                    falcon_sources::DeliveryRead::Full
-                } else {
-                    falcon_sources::DeliveryRead::None
-                },
                 repository: None,
             };
             let result = ScopeResult {
+                github: None,
                 items: vec![item.clone()],
                 incremental: false,
                 repository: (source == Source::GitHub).then(RepositoryObservation::default),
@@ -1823,6 +1829,7 @@ async fn assert_settings_discard_late_work(job_state: &str) {
                 &mut runtime,
                 &job,
                 Ok(ScopeResult {
+                    github: None,
                     items: vec![item],
                     incremental: false,
                     repository: (source == Source::GitHub).then(RepositoryObservation::default),
@@ -1891,6 +1898,7 @@ fn incremental_scope_merge_preserves_other_scopes_and_unchanged_records() {
         &mut snapshot,
         &scope,
         falcon_sources::ScopeResult {
+            github: None,
             items: vec![changed],
             repository: None,
             incremental: true,
@@ -1905,6 +1913,7 @@ fn incremental_scope_merge_preserves_other_scopes_and_unchanged_records() {
         &mut snapshot,
         &scope,
         falcon_sources::ScopeResult {
+            github: None,
             items: vec![],
             repository: None,
             incremental: false,
@@ -1935,6 +1944,7 @@ async fn item_refresh_failure_retains_cache_and_scope_cursor() {
             .unwrap()
             .clone();
         runtime.jobs.push(crate::sync::SyncJob {
+            github: None,
             item_id: None,
             identity,
             delivery_revoked: false,

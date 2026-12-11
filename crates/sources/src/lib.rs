@@ -7,6 +7,10 @@ pub mod relationships;
 mod tickets;
 
 pub use connections::{Connections, DeliveryConfiguration, ScopeIdentity, WorkConnection};
+pub use github::{GitHubComponent, GitHubCursor, GitHubJob, GitHubProgress};
+pub use github::{
+    configure_cache as configure_github_cache, cooldown_until as github_cooldown_until,
+};
 
 use falcon_core::model::*;
 use serde::{Deserialize, Serialize};
@@ -61,22 +65,16 @@ pub fn scopes(config: &Config) -> Vec<Scope> {
         .collect()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum DeliveryRead {
-    None,
-    Deployments,
-    Full,
-}
-
 pub struct Job {
+    pub github: Option<GitHubJob>,
     pub identity: ScopeIdentity,
     pub item: Option<Item>,
     pub scope: Scope,
     pub since: Option<String>,
-    pub delivery: DeliveryRead,
     pub repository: Option<Repository>,
 }
 pub struct ScopeResult {
+    pub github: Option<GitHubProgress>,
     pub items: Vec<Item>,
     pub repository: Option<RepositoryObservation>,
     pub incremental: bool,
@@ -128,19 +126,14 @@ fn run_jobs(
 
 fn sync_scope(config: &Config, job: &Job) -> anyhow::Result<ScopeResult> {
     check_running()?;
+    if job.scope.source == Source::GitHub && job.item.is_none() {
+        return github::run(job);
+    }
     let since = job.since.as_deref();
     let (items, repository) = match job.scope.source {
-        Source::GitHub => github::sync(
-            &job.scope.scope,
-            job.identity
-                .delivery
-                .as_ref()
-                .and_then(|c| c.release_branch.as_deref()),
-            since,
-            job.delivery,
-            job.repository.as_ref(),
-            job.item.as_ref().map(|i| i.key.as_str()),
-        )?,
+        Source::GitHub => {
+            github::sync_item(&job.scope.scope, &job.item.as_ref().expect("item job").key)?
+        }
         Source::Jira => {
             let mut source = config
                 .jira
@@ -177,6 +170,7 @@ fn sync_scope(config: &Config, job: &Job) -> anyhow::Result<ScopeResult> {
         );
     }
     Ok(ScopeResult {
+        github: None,
         items,
         repository,
         incremental: since.is_some() || job.item.is_some(),
@@ -231,6 +225,7 @@ mod tests {
             let result = sync_scope(
                 &config,
                 &Job {
+                    github: None,
                     identity: Connections::new(&config)
                         .get(&Scope {
                             source: Source::Jira,
@@ -244,7 +239,6 @@ mod tests {
                     },
                     item: Some(item),
                     since: None,
-                    delivery: DeliveryRead::None,
                     repository: None,
                 },
             );
@@ -263,6 +257,7 @@ mod tests {
     fn bounded_jobs_keep_processing_after_individual_failures() {
         let jobs: Vec<_> = (0..200)
             .map(|i| Job {
+                github: None,
                 identity: ScopeIdentity {
                     work: WorkConnection::GitHub,
                     delivery: Some(DeliveryConfiguration {
@@ -275,7 +270,6 @@ mod tests {
                     scope: i.to_string(),
                 },
                 since: None,
-                delivery: DeliveryRead::None,
                 repository: None,
             })
             .collect();
@@ -298,6 +292,7 @@ mod tests {
                     anyhow::bail!("Synthetic source failure");
                 }
                 Ok(ScopeResult {
+                    github: None,
                     items: vec![],
                     repository: None,
                     incremental: false,

@@ -87,13 +87,7 @@ fn scope_removal_prunes_current_cache_on_commit() {
         .apply_settings(&draft, &snapshot, &Vec::<String>::new())
         .unwrap();
     assert!(saved.repositories.is_empty());
-    assert!(
-        store
-            .load::<Snapshot>("snapshot")
-            .unwrap()
-            .repositories
-            .is_empty()
-    );
+    assert!(store.load_snapshot().unwrap().repositories.is_empty());
 }
 
 #[test]

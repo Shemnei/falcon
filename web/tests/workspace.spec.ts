@@ -121,7 +121,9 @@ test('rich content, full pages, repository previews and metric drilldowns preser
   await page.route('**/api/metrics?*', route => route.fulfill({ json: metrics(data) }));
   await page.goto('/');
   await expect(page.getByRole('navigation', {name: 'Main navigation'}).getByRole('button', { name: 'Favorites', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Favorites only', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Filters', exact: true }).click();
+  await expect(page.getByRole('menuitemcheckbox', { name: 'Favorites only', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
   await page.getByRole('button', { name: item.title, exact: true }).click();
   await expect(page.locator('.rich-text strong').getByText('Formatted description')).toBeVisible();
   await expect(page.getByText('HTML table', { exact: true })).toBeVisible();

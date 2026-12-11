@@ -1,14 +1,10 @@
-import { useState, type ReactNode } from "react";
-import MetricPanel from "../metrics/MetricPanel";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ArrowUpRight,
   CheckCheck,
   ChevronLeft,
   ChevronRight,
-  CircleDot,
   GitPullRequest,
-  Layers,
-  Link2,
   Settings2,
   Sparkles,
   Star,
@@ -29,6 +25,7 @@ import type { BrowserNode } from "../browser/model";
 import { hierarchyEntries, workEntries } from "./presentation";
 import WorkViews from "./WorkViews";
 import WorkToolbar from "./WorkToolbar";
+import { useTableDensity } from "../TablePreferences";
 import { ObjectLink, repoHref } from "../objectLinks";
 
 interface Hierarchy {
@@ -74,6 +71,36 @@ export default function Work({
   embeddedTitle?: string;
 }) {
   const hasWork = itemIds === undefined || itemIds.length > 0;
+  const root = useRef<HTMLElement>(null);
+  const { compact } = useTableDensity();
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      if (
+        event.key !== "/" ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey ||
+        event.shiftKey ||
+        event.defaultPrevented
+      )
+        return;
+      if (
+        (event.target as HTMLElement).closest(
+          "input, textarea, select, [contenteditable], [role='dialog'], [role='menu']",
+        ) ||
+        document.querySelector("[role='dialog'], [role='menu']")
+      )
+        return;
+      const input =
+        root.current?.querySelector<HTMLInputElement>(".work-search input");
+      if (input) {
+        event.preventDefault();
+        input.focus();
+      }
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, []);
   // View is presentation-only; hierarchy scope is owned by item_ids.
   const { view: _view, ...workFilter } = filter;
   const query = {
@@ -133,40 +160,30 @@ export default function Work({
     {
       label: "Active work",
       value: resource.data?.counts.active ?? 0,
-      icon: Layers,
-      color: "purple",
-      note: "Across your selected scopes",
     },
     {
       label: "In progress",
       value: resource.data?.counts.progress ?? 0,
-      icon: CircleDot,
-      color: "amber",
-      note: "Moving things forward",
     },
     {
       label: "In review",
       value: resource.data?.counts.review ?? 0,
-      icon: GitPullRequest,
-      color: "blue",
-      note: "Ready for another pair of eyes",
     },
     {
       label: "Dependencies",
       value: resource.data?.counts.blocked ?? 0,
-      icon: Link2,
-      color: "rose",
-      note: "Items with open constraints",
     },
   ];
   return (
-    <section className={`work-page${hierarchy ? " hierarchy-work" : ""}`}>
+    <section
+      ref={root}
+      className={`work-page work-queue${compact ? " compact-queue" : ""}${hierarchy ? " hierarchy-work" : ""}`}
+    >
       {embeddedTitle ? (
         <h2>{embeddedTitle}</h2>
       ) : (
         <div className="page-heading">
           <div>
-            <div className="eyebrow">A LITTLE CLARITY FOR YOUR DAY</div>
             <h1>
               {hierarchy?.parent?.url || hierarchy?.parent?.repository ? (
                 <ObjectLink
@@ -186,12 +203,8 @@ export default function Work({
                   ? `${filter.developer}’s workspace`
                   : "Work overview")
               )}
-              <span className="heading-dot" />
             </h1>
-            <p>
-              {hierarchy?.description ||
-                "Everything in motion. Nothing out of sight."}
-            </p>
+            {hierarchy?.description && <p>{hierarchy.description}</p>}
           </div>
           {hierarchy ? (
             hierarchy.detailAction
@@ -207,16 +220,16 @@ export default function Work({
         <div className="browser-level-summary">{hierarchy.summary}</div>
       )}
       {!hierarchy && !embeddedTitle && (
-        <div className="metric-grid">
+        <div className="work-summary" aria-label="Work summary">
           {metrics.map((metric) => (
-            <MetricPanel
-              key={metric.label}
-              icon={metric.icon}
-              label={metric.label}
-              value={resource.data ? metric.value : "—"}
-              note={metric.note}
-            />
+            <span key={metric.label}>
+              <strong>{resource.data ? metric.value : "—"}</strong>{" "}
+              {metric.label}
+            </span>
           ))}
+          <span className="summary-scope">
+            Across selected scopes · all matches
+          </span>
         </div>
       )}
       <WorkToolbar
@@ -231,6 +244,12 @@ export default function Work({
         hierarchy={hierarchy}
         loading={loading}
       />
+      {resource.data && (
+        <p className="filter-summary queue-result-count" aria-live="polite">
+          {resource.data.total} items
+          {hierarchy ? " in this level" : " matching current filters"}
+        </p>
+      )}
       {resource.data && (resource.data.total > 100 || page > 0) && (
         <div className="collection-controls work-pagination">
           <button

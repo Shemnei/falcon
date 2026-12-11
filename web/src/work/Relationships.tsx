@@ -1,4 +1,5 @@
 import { useState } from "react";
+import Table from "../Table";
 import { MarkerType, Position } from "@xyflow/react";
 import GraphCanvas from "../GraphCanvas";
 import CollectionToolbar, {
@@ -407,8 +408,12 @@ export default function Relationships({
           )}
         </>
       ) : view === "List" ? (
-        <div className="table-wrap">
-          <table className="work-table">
+        <div>
+          <Table
+            className="work-table"
+            aria-label="Relationships"
+            controls={false}
+          >
             <thead>
               <tr>
                 <th>Relationship</th>
@@ -436,7 +441,7 @@ export default function Relationships({
                   ))}
               </tbody>
             ))}
-          </table>
+          </Table>
         </div>
       ) : (
         <div className="board dependency-board">

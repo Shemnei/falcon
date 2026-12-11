@@ -1,0 +1,110 @@
+.work-queue .page-heading {
+  margin-bottom: 10px;
+}
+.work-queue h1 {
+  font-size: var(--type-subtitle);
+  letter-spacing: -0.035em;
+}
+.work-summary {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 24px;
+  color: var(--muted);
+  font-size: var(--type-meta);
+  margin-bottom: 14px;
+}
+.work-summary strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.work-summary .summary-scope {
+  margin-left: auto;
+}
+.consolidated-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.consolidated-toolbar .view-tabs {
+  flex-shrink: 0;
+}
+.consolidated-toolbar .filter-chips {
+  order: 4;
+  flex-basis: 100%;
+}
+.work-active-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 12px;
+}
+.work-active-filters .button {
+  font-size: var(--type-meta);
+  padding: 3px 6px;
+}
+.work-queue .queue-result-count {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0 0 8px;
+  font-size: var(--type-meta);
+  color: var(--muted);
+}
+.work-queue .card-context {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 5px;
+  color: var(--muted);
+  font-size: var(--type-meta);
+  margin: 8px 0;
+  overflow-wrap: anywhere;
+}
+.work-queue .card-context :is(a, button) {
+  color: var(--muted);
+  font-size: inherit;
+}
+.work-queue .card-context :is(a, button):hover {
+  color: var(--text);
+}
+.card-related summary,
+.table-related summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: var(--type-meta);
+  padding: 5px 0;
+}
+.work-card:focus-within .card-favorite {
+  opacity: 1;
+}
+.compact-queue .work-card {
+  padding: 10px;
+}
+.compact-queue .column-cards {
+  gap: 8px;
+}
+.compact-queue .card-title {
+  margin: 5px 0;
+  font-size: var(--type-label);
+}
+.compact-queue .card-footer {
+  margin-top: 6px;
+  padding-top: 6px;
+}
+@media (hover: none) {
+  .work-queue .card-favorite {
+    opacity: 1;
+  }
+}
+@media (max-width: 700px) {
+  .work-summary .summary-scope {
+    flex-basis: 100%;
+    margin-left: 0;
+  }
+  .consolidated-toolbar .work-filter-actions {
+    margin-left: 0;
+  }
+}

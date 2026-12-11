@@ -23,6 +23,9 @@ pub struct Round {
     pub state: String,
 }
 fn events(raw: &Value) -> Option<Vec<(At, &Value)>> {
+    if raw["completeTimeline"] == false {
+        return None;
+    }
     let mut list = raw["reviewTimeline"]
         .as_array()?
         .iter()

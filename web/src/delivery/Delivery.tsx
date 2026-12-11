@@ -1,4 +1,5 @@
 import { StatusChip } from "../StatusChip";
+import Table from "../Table";
 import MetricPanel from "../metrics/MetricPanel";
 import Work from "../work/Work";
 import { defaultFilter, type AppState, type Filter } from "../types";
@@ -963,8 +964,8 @@ function ReleaseCard({
               />
             </Suspense>
           )}
-          <div className="table-wrap">
-            <table>
+          <div>
+            <Table aria-label="Delivery evidence">
               <thead>
                 <tr>
                   <th scope="col">Package / submodule</th>
@@ -991,7 +992,7 @@ function ReleaseCard({
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </Table>
           </div>
         </details>
         <details>

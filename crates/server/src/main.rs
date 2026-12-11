@@ -58,6 +58,9 @@ async fn run() -> anyhow::Result<()> {
         return Ok(());
     }
     let runtime = api::Runtime::new(store)?;
+    if !runtime.demo_mode {
+        falcon_sources::configure_github_cache(&path.join("falcon.sqlite"))?;
+    }
     let (events, _) = tokio::sync::broadcast::channel(32);
     let state = api::AppState {
         runtime: Arc::new(Mutex::new(runtime)),

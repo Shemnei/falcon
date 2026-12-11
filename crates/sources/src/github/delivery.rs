@@ -3,8 +3,11 @@ use crate::{dependencies, text};
 use anyhow::{Context, Result};
 use base64::Engine;
 use falcon_core::model::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(test)]
+use std::collections::BTreeSet;
 
+#[cfg(test)]
 fn outcome<T>(result: Result<T>) -> ComponentOutcome<T> {
     match result {
         Ok(value) => ComponentOutcome::Fresh(value),
@@ -12,33 +15,37 @@ fn outcome<T>(result: Result<T>) -> ComponentOutcome<T> {
     }
 }
 
+#[cfg(test)]
 fn observe_advisories(client: &impl GitHubRead, repo: &str) -> ComponentOutcome<Vec<Advisory>> {
     outcome(
         client
             .pages(&format!("repos/{repo}/dependabot/alerts?per_page=100"))
-            .map(|alerts| {
-                alerts
-                    .iter()
-                    .map(|alert| {
-                        let vulnerability = &alert["security_vulnerability"];
-                        Advisory {
-                            id: text(&alert["security_advisory"], "ghsa_id"),
-                            package: text(&vulnerability["package"], "name"),
-                            ecosystem: text(&vulnerability["package"], "ecosystem"),
-                            vulnerable_range: text(vulnerability, "vulnerable_version_range"),
-                            patched_version: vulnerability["first_patched_version"]["identifier"]
-                                .as_str()
-                                .map(str::to_owned),
-                            severity: text(vulnerability, "severity"),
-                            state: text(alert, "state"),
-                            url: text(alert, "html_url"),
-                        }
-                    })
-                    .collect()
-            }),
+            .map(|alerts| advisory_records(&alerts)),
     )
 }
 
+pub(super) fn advisory_records(alerts: &[serde_json::Value]) -> Vec<Advisory> {
+    alerts
+        .iter()
+        .map(|alert| {
+            let vulnerability = &alert["security_vulnerability"];
+            Advisory {
+                id: text(&alert["security_advisory"], "ghsa_id"),
+                package: text(&vulnerability["package"], "name"),
+                ecosystem: text(&vulnerability["package"], "ecosystem"),
+                vulnerable_range: text(vulnerability, "vulnerable_version_range"),
+                patched_version: vulnerability["first_patched_version"]["identifier"]
+                    .as_str()
+                    .map(str::to_owned),
+                severity: text(vulnerability, "severity"),
+                state: text(alert, "state"),
+                url: text(alert, "html_url"),
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
 pub(super) fn observe_deployments(
     client: &impl GitHubRead,
     repo: &str,
@@ -47,66 +54,73 @@ pub(super) fn observe_deployments(
     outcome((|| -> Result<Vec<Deployment>> {
         let deployments = client.get(&format!("repos/{repo}/deployments?per_page=50"))?;
         let deployments = deployments.as_array().context("Expected deployment list")?;
-        let mut entries = Vec::new();
-        let mut histories: BTreeMap<String, Vec<String>> = previous
-            .into_iter()
-            .flat_map(|r| &r.deployments.value)
-            .filter(|d| !d.ancestors.is_empty())
-            .map(|d| (d.sha.clone(), d.ancestors.clone()))
-            .collect();
-        for deployment in deployments.iter().take(50) {
-            let id = deployment["id"].as_u64().unwrap_or_default();
-            let statuses = client
-                .get(&format!(
-                    "repos/{repo}/deployments/{id}/statuses?per_page=100"
-                ))
-                .with_context(|| format!("Deployment {id} status unavailable"))?;
-            let statuses = statuses
-                .as_array()
-                .context("Expected deployment statuses")?;
-            let latest = statuses.first();
-            let sha = text(deployment, "sha");
-            let observed_success = statuses.iter().any(|s| s["state"] == "success");
-            let ancestors = if !sha.is_empty() && observed_success {
-                histories
-                    .entry(sha.clone())
-                    .or_insert_with(|| {
-                        client
-                            .get(&format!(
-                                "repos/{repo}/commits?sha={}&per_page=100",
-                                urlencoding::encode(&sha)
-                            ))
-                            .ok()
-                            .and_then(|v| v.as_array().cloned())
-                            .unwrap_or_default()
-                            .iter()
-                            .filter_map(|c| c["sha"].as_str().map(str::to_owned))
-                            .collect()
-                    })
-                    .clone()
-            } else {
-                vec![]
-            };
-            entries.push(Deployment {
-                observed_success,
-                ancestors,
-                id: deployment["id"].as_u64(),
-                environment: text(deployment, "environment"),
-                sha,
-                reference: text(deployment, "ref"),
-                state: latest
-                    .map(|s| text(s, "state"))
-                    .unwrap_or_else(|| "unknown".into()),
-                created_at: text(deployment, "created_at"),
-                url: latest
-                    .map(|s| text(s, "environment_url"))
-                    .unwrap_or_default(),
-            });
-        }
-        Ok(entries)
+        deployment_records(client, repo, deployments, previous)
     })())
 }
 
+pub(super) fn deployment_records(
+    client: &impl GitHubRead,
+    repo: &str,
+    deployments: &[serde_json::Value],
+    previous: Option<&Repository>,
+) -> Result<Vec<Deployment>> {
+    let mut entries = Vec::new();
+    let mut histories: BTreeMap<String, Vec<String>> = previous
+        .into_iter()
+        .flat_map(|r| &r.deployments.value)
+        .filter(|d| !d.ancestors.is_empty())
+        .map(|d| (d.sha.clone(), d.ancestors.clone()))
+        .collect();
+    for deployment in deployments {
+        let id = deployment["id"].as_u64().unwrap_or_default();
+        let statuses = client
+            .pages(&format!(
+                "repos/{repo}/deployments/{id}/statuses?per_page=100"
+            ))
+            .with_context(|| format!("Deployment {id} status unavailable"))?;
+        let latest = statuses.first();
+        let sha = text(deployment, "sha");
+        let observed_success = statuses.iter().any(|s| s["state"] == "success");
+        let ancestors = if !sha.is_empty() && observed_success {
+            histories
+                .entry(sha.clone())
+                .or_insert_with(|| {
+                    client
+                        .get(&format!(
+                            "repos/{repo}/commits?sha={}&per_page=100",
+                            urlencoding::encode(&sha)
+                        ))
+                        .ok()
+                        .and_then(|v| v.as_array().cloned())
+                        .unwrap_or_default()
+                        .iter()
+                        .filter_map(|c| c["sha"].as_str().map(str::to_owned))
+                        .collect()
+                })
+                .clone()
+        } else {
+            vec![]
+        };
+        entries.push(Deployment {
+            observed_success,
+            ancestors,
+            id: deployment["id"].as_u64(),
+            environment: text(deployment, "environment"),
+            sha,
+            reference: text(deployment, "ref"),
+            state: latest
+                .map(|s| text(s, "state"))
+                .unwrap_or_else(|| "unknown".into()),
+            created_at: text(deployment, "created_at"),
+            url: latest
+                .map(|s| text(s, "environment_url"))
+                .unwrap_or_default(),
+        });
+    }
+    Ok(entries)
+}
+
+#[cfg(test)]
 pub(super) fn observe_delivery(
     client: &impl GitHubRead,
     repo: &str,
@@ -210,7 +224,295 @@ pub(super) fn observe_delivery(
         ComponentOutcome::NotRequested => ComponentOutcome::NotRequested,
     };
     RepositoryObservation { advisories, deployments, releases, upcoming,
-        notes: vec!["PR window: latest 200. Releases: latest 20 published releases. Release comparison uses adjacent published releases; configure linear release history accordingly.".into()] }
+        notes: vec!["Release comparison uses adjacent published releases; configure linear release history accordingly.".into()], ..Default::default() }
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct ReleaseWork {
+    #[serde(default)]
+    inventory_retry_phase: Option<usize>,
+    #[serde(default)]
+    comparison_done: bool,
+    head: ResolvedCommit,
+    base: Option<ResolvedCommit>,
+    baseline: Option<String>,
+    inventory: Inventory,
+    trees: Vec<(String, String)>,
+    blobs: Vec<(String, String, u64)>,
+    commits: Vec<String>,
+    comparison_page: usize,
+    compared: usize,
+    total: usize,
+    pull_page: usize,
+    pull_requests: Vec<String>,
+}
+
+/// A release job yields after a tree, blob, comparison page, or commit/PR page.
+/// Mutable refs are frozen once and survive restart with the continuation.
+pub(super) fn step_release(
+    client: &impl GitHubRead,
+    repo: &str,
+    label: &str,
+    baseline: Option<&str>,
+    previous: Option<&Repository>,
+    cursor: &mut super::GitHubCursor,
+) -> Result<(RepositoryObservation, bool)> {
+    let mut work: ReleaseWork = if cursor.data.is_null() {
+        ReleaseWork::default()
+    } else {
+        serde_json::from_value(cursor.data.clone())?
+    };
+    let mut entry = ReleaseObservation {
+        tag: label.into(),
+        ..Default::default()
+    };
+    if let Some(old) = previous.and_then(|r| {
+        r.releases.value.iter().find(|r| r.tag == label).or(r
+            .upcoming
+            .value
+            .as_ref()
+            .filter(|r| r.tag == label))
+    }) {
+        entry.url = old.url.clone();
+        entry.published_at = old.published_at.clone();
+    }
+    let mut done = false;
+    let phase = cursor.phase;
+    let step = (|| -> Result<()> {
+        match phase {
+            0 => {
+                work.head = resolve_commit(client, repo, label)?;
+                work.baseline = baseline.map(str::to_owned);
+                // A missing baseline must not prevent independent inventory loading.
+                work.base = baseline
+                    .map(|tag| resolve_commit(client, repo, tag))
+                    .transpose()
+                    .ok()
+                    .flatten();
+                entry.resolved_commit = ComponentOutcome::Fresh(work.head.clone());
+                let cached = previous
+                    .into_iter()
+                    .flat_map(|r| r.releases.value.iter().chain(r.upcoming.value.as_ref()))
+                    .map(|r| &r.inventory)
+                    .find(|i| i.status.is_fresh() && i.value.commit == work.head.sha);
+                if let Some(cached) = cached {
+                    entry.inventory = ComponentOutcome::Fresh(cached.value.clone());
+                    cursor.phase = 3;
+                } else {
+                    work.inventory.commit = work.head.sha.clone();
+                    cursor.phase = 1;
+                }
+            }
+            1 => {
+                if work.trees.is_empty() {
+                    let tree = work
+                        .head
+                        .tree_sha
+                        .as_deref()
+                        .context("Commit tree SHA unavailable")?;
+                    let value =
+                        client.get(&format!("repos/{repo}/git/trees/{tree}?recursive=1"))?;
+                    if value["truncated"] == true {
+                        work.trees.push((String::new(), tree.to_owned()));
+                    } else {
+                        collect_tree(&value, "", true, &mut work)?;
+                    }
+                } else {
+                    let (prefix, tree) = work.trees.last().cloned().expect("pending tree");
+                    let value = client.get(&format!("repos/{repo}/git/trees/{tree}"))?;
+                    anyhow::ensure!(
+                        value["truncated"] != true,
+                        "Directory tree truncated; inventory incomplete"
+                    );
+                    work.trees.pop();
+                    collect_tree(&value, &prefix, false, &mut work)?;
+                }
+                if work.trees.is_empty() {
+                    cursor.phase = 2;
+                }
+            }
+            2 => {
+                if let Some((path, sha, size)) = work.blobs.last().cloned() {
+                    anyhow::ensure!(
+                        !path.ends_with("bun.lockb"),
+                        "{path}: binary Bun lockfile not decoded; exact versions unavailable"
+                    );
+                    anyhow::ensure!(
+                        size <= 2_000_000,
+                        "{path}: file exceeds 2 MB inspection limit"
+                    );
+                    let blob = client.get(&format!("repos/{repo}/git/blobs/{sha}"))?;
+                    anyhow::ensure!(
+                        blob["encoding"] == "base64",
+                        "Expected base64 blob encoding"
+                    );
+                    let content = blob["content"]
+                        .as_str()
+                        .context("Blob content unavailable")?;
+                    let bytes = base64::engine::general_purpose::STANDARD
+                        .decode(content.replace('\n', ""))?;
+                    let source = String::from_utf8(bytes)?;
+                    let deps = dependencies::parse(&path, &source).with_context(|| path.clone())?;
+                    let packages =
+                        dependencies::packages(&path, &source).with_context(|| path.clone())?;
+                    work.inventory.dependencies.extend(deps);
+                    work.inventory.packages.extend(packages);
+                    work.blobs.pop();
+                }
+                if work.blobs.is_empty() {
+                    entry.inventory = ComponentOutcome::Fresh(work.inventory.clone());
+                    cursor.phase = 3;
+                    done = work.comparison_done;
+                }
+            }
+            _ => match &work.base {
+                Some(base) => {
+                    if let Some(sha) = work.commits.last() {
+                        let page = work.pull_page.max(1);
+                        let value = client.get(&format!(
+                            "repos/{repo}/commits/{sha}/pulls?per_page=25&page={page}"
+                        ))?;
+                        let records = value.as_array().context("Expected commit PRs")?;
+                        for pr in records {
+                            if !pr["merged_at"].is_null()
+                                && text(&pr["base"]["repo"], "full_name") == repo
+                            {
+                                work.pull_requests
+                                    .push(format!("github:{repo}#{}", pr["number"]));
+                            }
+                        }
+                        if records.len() < 25 {
+                            work.commits.pop();
+                            work.pull_page = 1;
+                        } else {
+                            work.pull_page = page + 1;
+                        }
+                    } else if work.comparison_page == 0 || work.compared < work.total {
+                        let page = work.comparison_page + 1;
+                        let value = client.get(&format!(
+                            "repos/{repo}/compare/{}...{}?per_page=25&page={page}",
+                            base.sha, work.head.sha
+                        ))?;
+                        anyhow::ensure!(
+                            ["ahead", "identical"].contains(&text(&value, "status").as_str()),
+                            "Release histories diverge; included PRs not inferred"
+                        );
+                        let commits = value["commits"]
+                            .as_array()
+                            .context("Expected comparison commits")?;
+                        work.total = value["total_commits"]
+                            .as_u64()
+                            .context("Missing comparison count")?
+                            as usize;
+                        anyhow::ensure!(
+                            !commits.is_empty() || work.compared >= work.total,
+                            "Commit comparison incomplete"
+                        );
+                        work.commits = commits.iter().map(|c| text(c, "sha")).collect();
+                        work.compared += commits.len();
+                        work.comparison_page = page;
+                    } else {
+                        work.pull_requests.sort();
+                        work.pull_requests.dedup();
+                        entry.pull_requests = ComponentOutcome::Fresh(work.pull_requests.clone());
+                        work.comparison_done = true;
+                        done = true;
+                    }
+                }
+                None if work.baseline.is_some() => {
+                    work.base = Some(resolve_commit(
+                        client,
+                        repo,
+                        work.baseline.as_deref().expect("baseline"),
+                    )?);
+                }
+                None => {
+                    entry
+                        .notes
+                        .push("No preceding published release; included work unavailable.".into());
+                    work.comparison_done = true;
+                    done = true;
+                }
+            },
+        }
+        Ok(())
+    })();
+    if let Err(error) = step {
+        // Request failures outside inventory retain the exact persisted request.
+        // Inventory has an independent comparison path to finish before retrying.
+        if phase == 0 || phase >= 3 {
+            return Err(error);
+        }
+        let error = format!("{error:#}");
+        match phase {
+            0 => {
+                entry.resolved_commit = ComponentOutcome::Failed(error.clone());
+                entry.inventory =
+                    ComponentOutcome::Failed(format!("Commit resolution unavailable: {error}"));
+                entry.pull_requests =
+                    ComponentOutcome::Failed(format!("Commit resolution unavailable: {error}"));
+                done = true;
+            }
+            1 | 2 => {
+                entry.inventory = ComponentOutcome::Failed(error);
+                work.inventory_retry_phase = Some(phase);
+                cursor.phase = 3;
+            }
+            _ => {
+                entry.pull_requests = ComponentOutcome::Failed(error);
+                done = true;
+            }
+        }
+        cursor
+            .retry_after
+            .insert(label.into(), chrono::Utc::now().timestamp() + 300);
+    }
+    if done
+        && work.comparison_done
+        && let Some(phase) = work.inventory_retry_phase.take()
+    {
+        cursor.phase = phase;
+        done = false;
+    }
+    cursor.data = serde_json::to_value(work)?;
+    Ok((
+        RepositoryObservation {
+            releases: ComponentOutcome::Fresh(vec![entry]),
+            merge_releases: true,
+            ..Default::default()
+        },
+        done,
+    ))
+}
+
+fn collect_tree(
+    value: &serde_json::Value,
+    prefix: &str,
+    recursive: bool,
+    work: &mut ReleaseWork,
+) -> Result<()> {
+    for node in value["tree"]
+        .as_array()
+        .context("Expected repository tree")?
+    {
+        let path = format!("{prefix}{}", text(node, "path"));
+        let sha = text(node, "sha");
+        if node["mode"] == "160000" {
+            work.inventory.dependencies.push(Dependency {
+                ecosystem: "git".into(),
+                name: path,
+                version: sha,
+                resolved: true,
+                evidence: "git tree gitlink".into(),
+            });
+        } else if node["type"] == "tree" && !recursive {
+            work.trees.push((format!("{path}/"), sha));
+        } else if dependencies::supported(&path) {
+            work.blobs
+                .push((path, sha, node["size"].as_u64().unwrap_or_default()));
+        }
+    }
+    Ok(())
 }
 
 fn resolve_commit(client: &impl GitHubRead, repo: &str, reference: &str) -> Result<ResolvedCommit> {
@@ -228,6 +530,7 @@ fn resolve_commit(client: &impl GitHubRead, repo: &str, reference: &str) -> Resu
     })
 }
 
+#[cfg(test)]
 fn observe_release(
     client: &impl GitHubRead,
     repo: &str,
@@ -250,6 +553,7 @@ fn observe_release(
     }
 }
 
+#[cfg(test)]
 fn inspect_commit(
     client: &impl GitHubRead,
     repo: &str,
@@ -331,6 +635,7 @@ fn inspect_commit(
     Ok(inventory)
 }
 
+#[cfg(test)]
 fn compare(
     client: &impl GitHubRead,
     repo: &str,
@@ -359,7 +664,7 @@ fn compare(
         .context("Expected comparison commits")?;
     anyhow::ensure!(
         comparison["total_commits"].as_u64().unwrap_or_default() <= commits.len() as u64,
-        "Commit comparison truncated; included PRs incomplete"
+        "Commit comparison incomplete"
     );
     let mut pull_requests = Vec::new();
     for commit in commits {
@@ -382,6 +687,151 @@ mod tests {
     use serde_json::Value;
     use serde_json::json;
     use std::{cell::RefCell, collections::BTreeMap};
+
+    #[test]
+    fn resumable_release_freezes_refs_reuses_inventory_and_pages_comparisons() {
+        let mut client = provider();
+        client.responses.insert(
+            "repos/org/repo/commits/v0".into(),
+            json!({"sha":"base","commit":{"tree":{"sha":"tree0"}}}),
+        );
+        client.responses.insert(
+            "repos/org/repo/compare/base...sha1?per_page=25&page=1".into(),
+            json!({"status":"ahead","total_commits":2,"commits":[{"sha":"c1"}]}),
+        );
+        client.responses.insert(
+            "repos/org/repo/compare/base...sha1?per_page=25&page=2".into(),
+            json!({"status":"ahead","total_commits":2,"commits":[{"sha":"c2"}]}),
+        );
+        for (sha, number) in [("c1", 1), ("c2", 2)] {
+            client.responses.insert(format!("repos/org/repo/commits/{sha}/pulls?per_page=25&page=1"), json!([{"number":number,"merged_at":"at","base":{"repo":{"full_name":"org/repo"}}}]));
+        }
+        let mut repo = Repository {
+            name: "org/repo".into(),
+            ..Default::default()
+        };
+        let mut cursor = super::super::GitHubCursor::default();
+        let (observation, done) = step_release(
+            &client,
+            "org/repo",
+            "v1",
+            Some("v0"),
+            Some(&repo),
+            &mut cursor,
+        )
+        .unwrap();
+        assert!(!done);
+        repo.observe(observation, "resolve");
+        assert_eq!(repo.releases.value[0].resolved_commit.value.sha, "sha1");
+        // Simulate names moving and process restarts between each small request.
+        client
+            .responses
+            .insert("repos/org/repo/commits/v1".into(), json!({"sha":"moved"}));
+        for _ in 0..20 {
+            cursor = serde_json::from_value(serde_json::to_value(cursor).unwrap()).unwrap();
+            let (observation, done) = step_release(
+                &client,
+                "org/repo",
+                "v1",
+                Some("v0"),
+                Some(&repo),
+                &mut cursor,
+            )
+            .unwrap();
+            repo.observe(observation, "step");
+            if done {
+                break;
+            }
+        }
+        let release = &repo.releases.value[0];
+        assert_eq!(release.inventory.value.commit, "sha1");
+        assert!(release.inventory.status.is_fresh());
+        assert_eq!(
+            release.pull_requests.value,
+            vec!["github:org/repo#1", "github:org/repo#2"]
+        );
+        assert!(release.pull_requests.status.is_fresh());
+        assert_eq!(
+            client
+                .reads
+                .borrow()
+                .iter()
+                .filter(|p| *p == "repos/org/repo/commits/v1")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn resumable_inventory_failure_does_not_block_independent_comparison() {
+        let mut client = provider();
+        client.responses.remove("repos/org/repo/git/blobs/blob1");
+        client
+            .responses
+            .insert("repos/org/repo/commits/v0".into(), json!({"sha":"base"}));
+        client.responses.insert(
+            "repos/org/repo/compare/base...sha1?per_page=25&page=1".into(),
+            json!({"status":"identical","total_commits":0,"commits":[]}),
+        );
+        let mut repo = Repository::default();
+        let mut cursor = super::super::GitHubCursor::default();
+        for _ in 0..12 {
+            let (observation, done) = step_release(
+                &client,
+                "org/repo",
+                "v1",
+                Some("v0"),
+                Some(&repo),
+                &mut cursor,
+            )
+            .unwrap();
+            repo.observe(observation, "step");
+            if done {
+                break;
+            }
+        }
+        assert!(matches!(
+            repo.releases.value[0].inventory.status,
+            EvidenceState::Failed { .. }
+        ));
+        assert!(repo.releases.value[0].pull_requests.status.is_fresh());
+        assert_eq!(repo.releases.value[0].resolved_commit.value.sha, "sha1");
+        client.responses.insert(
+            "repos/org/repo/git/blobs/blob1".into(),
+            provider().responses["repos/org/repo/git/blobs/blob1"].clone(),
+        );
+        let comparisons = client
+            .reads
+            .borrow()
+            .iter()
+            .filter(|p| p.contains("/compare/"))
+            .count();
+        for _ in 0..4 {
+            let (observation, done) = step_release(
+                &client,
+                "org/repo",
+                "v1",
+                Some("v0"),
+                Some(&repo),
+                &mut cursor,
+            )
+            .unwrap();
+            repo.observe(observation, "retry");
+            if done {
+                break;
+            }
+        }
+        assert!(repo.releases.value[0].inventory.status.is_fresh());
+        assert_eq!(
+            client
+                .reads
+                .borrow()
+                .iter()
+                .filter(|p| p.contains("/compare/"))
+                .count(),
+            comparisons
+        );
+    }
 
     #[derive(Default)]
     struct FakeGitHub {
@@ -410,6 +860,7 @@ mod tests {
             self.lists
                 .get(path)
                 .cloned()
+                .or_else(|| self.responses.get(path).and_then(|v| v.as_array().cloned()))
                 .with_context(|| format!("Read failed: {path}"))
         }
     }

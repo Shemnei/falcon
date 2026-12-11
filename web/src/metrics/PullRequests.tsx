@@ -1,5 +1,6 @@
 import { ObjectLink, repoHref, developerHref } from "../objectLinks";
 import { useState } from "react";
+import Table from "../Table";
 import { elapsed, type PrReport, type Trends } from "./report";
 import MetricPanel from "./MetricPanel";
 import {
@@ -94,8 +95,8 @@ export default function PullRequests({
       {Object.keys(report.merge_time_by_size).length > 0 && (
         <section className="chart-panel">
           <h2>Time to merge by diff size</h2>
-          <div className="table-wrap">
-            <table>
+          <div>
+            <Table aria-label="Time to merge by diff size">
               <thead>
                 <tr>
                   <th>Changed lines</th>
@@ -121,7 +122,7 @@ export default function PullRequests({
                   );
                 })}
               </tbody>
-            </table>
+            </Table>
           </div>
         </section>
       )}
@@ -153,8 +154,8 @@ export default function PullRequests({
             </button>
           </p>
         )}
-        <div className="table-wrap">
-          <table>
+        <div>
+          <Table aria-label="Pull request metrics">
             <thead>
               <tr>
                 <th>{group}</th>
@@ -232,7 +233,7 @@ export default function PullRequests({
                     </tr>
                   ))}
             </tbody>
-          </table>
+          </Table>
         </div>
         {!report.rows.length && (
           <p className="muted">

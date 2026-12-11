@@ -1,4 +1,5 @@
 import { useState } from "react";
+import Table from "../Table";
 import CollectionToolbar, {
   facetToken,
   normalizedToken,
@@ -140,7 +141,7 @@ export default function Inbox({
         </div>
       </header>
       <CollectionToolbar
-        display={
+        leading={
           <div className="view-tabs" role="group" aria-label="Inbox queue">
             {["Ready for review", "Needs attention"].map((name, i) => (
               <button
@@ -197,16 +198,25 @@ export default function Inbox({
           <Spinner /> Loading inbox…
         </p>
       ) : !visible.length ? (
-        <p className="muted">
+        <div className="inbox-empty" role="status">
           {rows.length
             ? "No items match these filters."
             : attention
               ? "No items need attention."
               : "No items are waiting for review."}
-        </p>
+          {rows.length > 0 && (
+            <button className="button" onClick={() => setQuery("")}>
+              Clear filters
+            </button>
+          )}
+        </div>
       ) : (
-        <div className="table-wrap">
-          <table className="work-table">
+        <div>
+          <Table
+            className="work-table inbox-table"
+            aria-label="Inbox items"
+            controls={false}
+          >
             <thead>
               <tr>
                 <th>Work item</th>
@@ -231,7 +241,8 @@ export default function Inbox({
                         className="table-title"
                         onClick={() => select(item.id)}
                       >
-                        {item.key} · {item.title}
+                        <small>{item.key}</small>
+                        <span>{item.title}</span>
                       </button>
                     </td>
                     <td>
@@ -260,6 +271,9 @@ export default function Inbox({
                       />
                     </td>
                     <td>
+                      <span className="inbox-date-label" aria-hidden="true">
+                        Updated{" "}
+                      </span>
                       {Number.isFinite(Date.parse(item.updated_at))
                         ? new Date(item.updated_at).toLocaleDateString()
                         : "Unknown"}
@@ -268,7 +282,7 @@ export default function Inbox({
                 ))}
               </tbody>
             ))}
-          </table>
+          </Table>
         </div>
       )}
     </section>

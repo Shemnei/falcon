@@ -21,7 +21,12 @@ export default function Sources({
   environment: Record<string, boolean>;
   jobs: SyncJob[];
   syncing: boolean;
-  refresh: (provider: Provider, scopes: string[], full?: boolean) => void;
+  refresh: (
+    provider: Provider,
+    scopes: string[],
+    full?: boolean,
+    retryFailed?: boolean,
+  ) => void;
 }) {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");

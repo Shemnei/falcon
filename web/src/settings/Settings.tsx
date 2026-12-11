@@ -63,12 +63,14 @@ export default function Settings({
     provider: Provider,
     scopes: string[],
     full = false,
+    retry_failed = false,
   ) => {
     setError("");
     try {
       await request("sync", {
         scopes: scopes.map((scope) => ({ source: provider, scope })),
         full,
+        retry_failed,
       });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -228,9 +230,10 @@ export default function Settings({
               <div className="setting-card">
                 <h3>Coverage & retention</h3>
                 <p>
-                  Latest 200 PRs, 20 stable releases and 50 deployments per
-                  repository. Jira comments follow search coverage; Linear
-                  fetches up to 100 comments per ticket.
+                  All GitHub PRs, stable releases and deployments are backfilled
+                  automatically. Component progress shows incomplete coverage.
+                  Jira comments follow search coverage; Linear fetches up to 100
+                  comments per ticket.
                 </p>
                 <p>
                   Historical observations remain locally stored. There is no
@@ -243,9 +246,10 @@ export default function Settings({
                 ))}
                 <p>
                   Repository-specific coverage notes are available on the
-                  repository detail page. Normal refresh updates work; full
-                  refresh also updates delivery and reconciles removed or moved
-                  tickets.
+                  repository detail page. Normal GitHub refresh updates work and
+                  delivery in independent batches. Full refresh restarts
+                  reconciliation; retry resumes incomplete work without
+                  resetting successful components.
                 </p>
               </div>
             </>

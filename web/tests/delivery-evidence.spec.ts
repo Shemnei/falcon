@@ -21,7 +21,7 @@ async function install(page: Page, report: DeliveryReport) {
   return data;
 }
 
-test("partial delivery jobs stay retryable with a full refresh", async ({
+test("partial delivery jobs resume without resetting successful components", async ({
   page,
 }) => {
   const data = await install(page, delivery());
@@ -39,6 +39,17 @@ test("partial delivery jobs stay retryable with a full refresh", async ({
       error: "advisories: alerts forbidden",
     },
   ];
+  data.refresh.jobs[0].github = {
+    component: "Advisories",
+    next_due: 0,
+    cursor: {
+      initialized: false,
+      target: null,
+      page: 3,
+      fetched: 50,
+      started: "2026-11-04T12:00:00Z",
+    },
+  };
   await page.route("**/api/preferences", (route) => {
     data.settings.revision++;
     return route.fulfill({ json: { settings: data.settings } });
@@ -54,11 +65,14 @@ test("partial delivery jobs stay retryable with a full refresh", async ({
     .getByRole("button", { name: "Storage & sync", exact: true })
     .click();
   await expect(
-    page.getByText("Partial · advisories: alerts forbidden"),
+    page.getByText("Incomplete · Advisories: advisories: alerts forbidden"),
   ).toBeVisible();
+  await page.getByText("Component progress", { exact: true }).click();
+  await expect(page.getByText("Advisories:", { exact: true })).toBeVisible();
+  await expect(page.getByText(/page 3 · 50 fetched/)).toBeVisible();
   await page
     .getByRole("button", {
-      name: "Retry 1 incomplete scopes (full)",
+      name: "Retry 1 incomplete scopes",
       exact: true,
     })
     .click();
@@ -66,7 +80,8 @@ test("partial delivery jobs stay retryable with a full refresh", async ({
     .poll(() => refresh)
     .toEqual({
       scopes: [{ source: "GitHub", scope: "acme/platform" }],
-      full: true,
+      full: false,
+      retry_failed: true,
     });
 });
 
@@ -110,7 +125,7 @@ test("delivery preserves visible cached components and distinguishes failed inve
     page.locator(".release-card").filter({ hasText: "v1.4.0" }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Security", exact: true }).click();
-  await page.locator('.advisory-row > summary').first().click();
+  await page.locator(".advisory-row > summary").first().click();
   await expect(page.getByRole("link", { name: "GHSA-test" })).toBeVisible();
   await expect(page.getByText("No available security alerts.")).toHaveCount(0);
 });
@@ -137,8 +152,13 @@ test("first-fetch failure is unavailable, successful empty is fresh, and not-fet
     page.getByRole("alert").filter({ hasText: "alerts forbidden" }),
   ).toContainText("no successful observation");
   await expect(page.getByText("No available security alerts.")).toHaveCount(0);
-  await page.locator('.repo-navigation').getByRole('button', { name: 'Overview' }).click();
-  await expect(page.getByRole("status").filter({ hasText: "deployments:" })).toContainText("Not fetched");
+  await page
+    .locator(".repo-navigation")
+    .getByRole("button", { name: "Overview" })
+    .click();
+  await expect(
+    page.getByRole("status").filter({ hasText: "deployments:" }),
+  ).toContainText("Not fetched");
   await expect(
     page
       .locator(".delivery-metrics .metric")
@@ -163,7 +183,7 @@ test("first-fetch failure is unavailable, successful empty is fresh, and not-fet
       .filter({ hasText: "Security alerts" })
       .locator("strong"),
   ).toHaveText("00");
-  await page.getByRole('button', { name: 'Security', exact: true }).click();
+  await page.getByRole("button", { name: "Security", exact: true }).click();
   await expect(page.getByText("No available security alerts.")).toBeVisible();
 });
 

@@ -9,15 +9,14 @@ test("follow a cached ticket prerequisite to deployment evidence", async ({
     (i: { key: string }) => i.key === "SEC-301",
   );
   await page.goto(`/#/items/${encodeURIComponent(ticket.id)}`);
-  await page.getByRole("link", { name: "Dependency graph" }).click();
-  await page.getByRole("button", { name: /OPS-401 · Provision/ }).click();
-  await page.reload();
-  await page
-    .getByRole("button", { name: /falcon-demo\/api#41 · Publish/ })
-    .click();
-  const evidence = page.getByRole("link", {
-    name: /@deployed\(staging\) · Inspect deployment/,
-  });
+  await page.getByRole("tab", { name: /^Relationships/ }).click();
+  const views = page.getByRole("tablist", { name: "Relationship view" });
+  await views.getByRole("tab", { name: "Graph" }).click();
+  await page.locator(".react-flow__node").filter({ hasText: "OPS-401" }).click();
+  await views.getByRole("tab", { name: "List" }).click();
+  const row = page.getByRole("row").filter({ hasText: "@deployed(staging)" }).filter({ hasText: "OPS-401" });
+  await row.locator("summary").click();
+  const evidence = row.getByRole("link", { name: /^Inspect deployment/ });
   const sha = (await evidence.innerText()).split(" ").at(-1)!;
   await evidence.click();
   const dialog = page.getByRole("dialog");

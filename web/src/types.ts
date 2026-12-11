@@ -160,12 +160,24 @@ export interface AppState {
     jobs: SyncJob[];
     syncing: boolean;
     background_refresh: boolean;
+    github_refresh: boolean;
     status: string;
   };
 }
 /** Updates contain complete versioned domains, never partial domain fields. */
 export type StateUpdate = Partial<AppState>;
 export interface SyncJob {
+  github?: {
+    component: string;
+    cursor: {
+      initialized: boolean;
+      page: number;
+      started: string | null;
+      fetched: number;
+      target: string | null;
+    };
+    next_due: number;
+  } | null;
   delivery_revoked: boolean;
   identity: {
     work:

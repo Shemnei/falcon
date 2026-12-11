@@ -1,4 +1,5 @@
 import { useState } from "react";
+import Table from "../Table";
 import {
   Activity,
   FileDiff,
@@ -101,8 +102,8 @@ export default function ReviewMetrics({
                     ? "Elapsed seconds divided by changed lines across timed rounds, using the latest observed PR diff."
                     : "Elapsed time includes breaks; missing evidence is shown as —."}
               </p>
-              <div className="table-wrap">
-                <table>
+              <div>
+                <Table aria-label="Review evidence">
                   <thead>
                     <tr>
                       {(diff
@@ -163,7 +164,7 @@ export default function ReviewMetrics({
                           </tr>
                         ))}
                   </tbody>
-                </table>
+                </Table>
               </div>
             </div>
           </>

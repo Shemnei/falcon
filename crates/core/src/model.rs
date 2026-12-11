@@ -295,6 +295,10 @@ pub struct ReleaseObservation {
 
 #[derive(Clone, Debug, Default)]
 pub struct RepositoryObservation {
+    /// Paginated source patches are upserts, not authoritative complete lists.
+    pub merge_releases: bool,
+    pub merge_deployments: bool,
+    pub merge_advisories: bool,
     pub releases: ComponentOutcome<Vec<ReleaseObservation>>,
     pub upcoming: ComponentOutcome<Option<ReleaseObservation>>,
     pub advisories: ComponentOutcome<Vec<Advisory>>,

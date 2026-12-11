@@ -22,6 +22,109 @@ async function mockWorkspace(page: Page) {
   return { data, report };
 }
 
+test('compact queue, visible filter state and keyboard search persist without stealing input', async ({ page }) => {
+  await mockWorkspace(page);
+  await page.goto('/');
+  await expect(page.getByLabel('Work summary')).toContainText('Active work');
+  await expect(page.locator('.work-queue .metric-grid')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Display', exact: true }).click();
+  await page.getByRole('menuitemcheckbox', { name: 'Compact layout', exact: true }).click();
+  await expect(page.locator('.work-queue')).toHaveClass(/compact-queue/);
+  await page.reload();
+  await expect(page.locator('.work-queue')).toHaveClass(/compact-queue/);
+  await page.locator('h1').click();
+  await page.keyboard.press('/');
+  const search = page.getByLabel('Filter work', { exact: true });
+  await expect(search).toBeFocused();
+  await search.fill('path');
+  await page.keyboard.press('/');
+  await expect(search).toHaveValue('path/');
+  await search.fill('');
+  await page.getByRole('button', { name: 'Filters', exact: true }).click();
+  await page.getByRole('menuitemcheckbox', { name: 'Favorites only', exact: true }).click();
+  await expect(page.getByLabel('Active work filters')).toContainText('Favorites only');
+  await page.getByRole('button', { name: 'Clear filters', exact: true }).click();
+  await expect(page.getByLabel('Active work filters')).toHaveCount(0);
+  await page.keyboard.press('ControlOrMeta+k');
+  const command = page.getByRole('dialog', { name: 'Command palette' }).getByRole('combobox');
+  await command.fill('repo');
+  await page.keyboard.press('/');
+  await expect(command).toHaveValue('repo/');
+});
+
+test('table density is shared across work, metrics and settings without shortcut instructions', async ({ page }) => {
+  const { data } = await mockWorkspace(page);
+  await page.route('**/api/metrics?*', route => route.fulfill({ json: metrics(data) }));
+  await page.goto('/');
+  await expect(page.getByText('/ to filter', { exact: false })).toHaveCount(0);
+  await expect(page.locator('.statusbar kbd')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Display', exact: true }).click();
+  await page.getByRole('menuitemcheckbox', { name: 'Compact layout', exact: true }).click();
+  await page.getByRole('tab', { name: 'List', exact: true }).click();
+  await expect(page.getByRole('table', { name: 'Work items', exact: true })).toHaveClass(/data-table-content/);
+  await expect(page.locator('.data-table')).toHaveClass(/data-table-compact/);
+  await page.getByRole('button', { name: 'Metrics', exact: true }).click();
+  await expect(page.getByRole('table', { name: 'Observation comparison' })).toBeVisible();
+  await expect(page.locator('.data-table').first()).toHaveClass(/data-table-compact/);
+  await page.getByRole('button', { name: 'Observation comparison display', exact: true }).click();
+  await page.getByRole('menuitemcheckbox', { name: 'Compact layout', exact: true }).click();
+  await expect(page.locator('.data-table').first()).not.toHaveClass(/data-table-compact/);
+  await page.reload();
+  await expect(page.locator('.data-table').first()).not.toHaveClass(/data-table-compact/);
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Workspace settings' });
+  await dialog.getByRole('button', { name: 'Developers', exact: true }).click();
+  await expect(dialog.locator('.data-table').first()).toBeVisible();
+  await dialog.getByRole('button', { name: /display$/ }).first().click();
+  await page.getByRole('menuitemcheckbox', { name: 'Compact layout', exact: true }).click();
+  await expect(dialog.locator('.data-table').first()).toHaveClass(/data-table-compact/);
+});
+
+test('shared toolbar owns display options and clears settings filters together', async ({ page }) => {
+  await mockWorkspace(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Workspace settings' });
+  await dialog.getByRole('button', { name: 'Developers', exact: true }).click();
+  const collection = dialog.locator('.collection-manager').first();
+  await expect(collection.getByRole('button', { name: /display$/ })).toHaveCount(1);
+  await collection.getByRole('button', { name: 'Filters', exact: true }).click();
+  await page.getByRole('menuitemradio', { name: 'Selected', exact: true }).click();
+  await expect(collection.getByRole('button', { name: 'Remove Selection: selected', exact: true })).toBeVisible();
+  await collection.getByRole('combobox').fill('platform');
+  await collection.getByRole('button', { name: 'Clear filters', exact: true }).click();
+  await expect(collection.getByRole('combobox')).toHaveValue('');
+  await expect(collection.getByRole('button', { name: 'Remove Selection: selected', exact: true })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Close', exact: true }).first().click();
+  await page.getByRole('button', { name: 'Implement release inspection', exact: true }).click();
+  await page.getByRole('tab', { name: /^Relationships/ }).click();
+  const relationships = page.locator('.dependency-views');
+  await relationships.getByRole('tab', { name: 'List', exact: true }).click();
+  await expect(relationships.getByRole('button', { name: 'Display', exact: true })).toHaveCount(1);
+  await relationships.getByRole('button', { name: 'Display', exact: true }).click();
+  await expect(page.getByRole('menuitemcheckbox', { name: 'Compact layout', exact: true })).toBeVisible();
+  await page.getByRole('menuitemradio', { name: 'None', exact: true }).click();
+  await expect(relationships.getByRole('rowgroup').getByRole('columnheader', { name: 'Dependency', exact: true })).toHaveCount(0);
+});
+
+test('related items expand explicitly without opening a detail drawer', async ({ page }) => {
+  const { data } = await mockWorkspace(page);
+  const related = rows(data);
+  related[0].children = [data.data.snapshot.items[3]];
+  await page.route('**/api/query', route => route.fulfill({ json: workResult(related) }));
+  await page.goto('/');
+  const details = page.locator('.card-related').first();
+  await expect(details).not.toHaveAttribute('open');
+  await details.locator('summary').click();
+  await expect(details).toHaveAttribute('open', '');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.getByRole('tab', { name: 'List', exact: true }).click();
+  const listDetails = page.locator('.table-related').first();
+  await expect(listDetails).not.toHaveAttribute('open');
+  await listDetails.locator('summary').click();
+  await expect(listDetails.getByRole('button')).toBeVisible();
+});
+
 test('card surfaces, avatar filters, search chips and persisted theme work together', async ({ page }) => {
   const { data } = await mockWorkspace(page);
   await page.goto('/');
@@ -237,11 +340,13 @@ test('menus expose radio and checkbox selection semantics', async ({ page }) => 
   await page.goto('/');
   await page.getByRole('button', { name: 'Display', exact: true }).click();
   await expect(page.getByRole('menuitemradio', { name: 'Pull requests first', exact: true })).toHaveAttribute('aria-checked', 'true');
-  await expect(page.getByRole('menuitemcheckbox', { name: 'Show completed', exact: true })).toHaveAttribute('aria-checked', 'true');
   await page.getByRole('menuitemradio', { name: 'Tickets first', exact: true }).click();
   await page.getByRole('button', { name: 'Display', exact: true }).click();
   await expect(page.getByRole('menuitemradio', { name: 'Tickets first', exact: true })).toHaveAttribute('aria-checked', 'true');
   await expect(page.getByRole('menuitemradio', { name: 'Pull requests first', exact: true })).toHaveAttribute('aria-checked', 'false');
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Filters', exact: true }).click();
+  await expect(page.getByRole('menuitemcheckbox', { name: 'Show completed', exact: true })).toHaveAttribute('aria-checked', 'true');
 });
 
 test('source refresh revalidates data while retaining the current board', async ({ page }) => {

@@ -128,7 +128,7 @@ fn seeding_persists_real_history_and_refuses_existing_directories() {
     assert!(store.load::<bool>("demo_mode").unwrap());
     assert!(!store.load::<bool>("background_refresh").unwrap());
     let config: Config = store.load("config").unwrap();
-    let snapshot: Snapshot = store.load("snapshot").unwrap();
+    let snapshot = store.load_snapshot().unwrap();
     assert_eq!(snapshot.items.len(), seeded.items);
     let range = DateRange {
         start: options.at - Duration::days(180),
@@ -188,10 +188,7 @@ fn seeding_persists_real_history_and_refuses_existing_directories() {
             .to_string()
             .contains("Refusing to reuse")
     );
-    assert_eq!(
-        store.load::<Snapshot>("snapshot").unwrap().items.len(),
-        seeded.items
-    );
+    assert_eq!(store.load_snapshot().unwrap().items.len(), seeded.items);
 }
 
 #[test]
@@ -232,7 +229,7 @@ fn editable_scenario_file_is_ingested_with_changed_content() {
     };
     let seeded = seed(&options).unwrap();
     let store = Store::open(&seeded.directory.join("falcon.sqlite")).unwrap();
-    let snapshot: Snapshot = store.load("snapshot").unwrap();
+    let snapshot = store.load_snapshot().unwrap();
     assert_eq!(snapshot.items[0].title, "Customized rollout title");
     assert_eq!(snapshot.items.len(), scenario.items.len());
 }

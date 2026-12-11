@@ -52,6 +52,7 @@ export function workspace(): AppState {
       revision: 1,
       jobs: [],
       background_refresh: false,
+      github_refresh: false,
       syncing: false,
       status: "Ready",
     },
@@ -215,18 +216,56 @@ export function delivery(): DeliveryReport {
 }
 
 export function metrics(data: AppState) {
-  const dimension = (dimension:string,label:string) => ({ total:1, highlights: [] as import('../src/metrics/report').GroupCount[], groups: [{dimension,label,current:1,previous:3,delta:-2,share:100,trend:{delta:-2,percent:-66.6667}}] });
-  const empty = {median:null,p90:null,eligible:0,measured:0};
+  const dimension = (dimension: string, label: string) => ({
+    total: 1,
+    highlights: [] as import("../src/metrics/report").GroupCount[],
+    groups: [
+      {
+        dimension,
+        label,
+        current: 1,
+        previous: 3,
+        delta: -2,
+        share: 100,
+        trend: { delta: -2, percent: -66.6667 },
+      },
+    ],
+  });
+  const empty = { median: null, p90: null, eligible: 0, measured: 0 };
   const item = data.data.snapshot.items[3];
   const counts = (count: number) => [
     { dimension: "Summary", label: "Review backlog", count },
     { dimension: "Developer", label: "Alex Morgan", count },
   ];
   return {
-    dimensions: {Summary:dimension('Summary','Review backlog'), Developer:dimension('Developer','Alex Morgan'),CI:{total:0,groups:[] as import('../src/metrics/report').GroupCount[],highlights:[] as import('../src/metrics/report').GroupCount[]}},
-    trends:{},previous_start:'2026-10-26',previous_end:'2026-10-31',
+    dimensions: {
+      Summary: dimension("Summary", "Review backlog"),
+      Developer: dimension("Developer", "Alex Morgan"),
+      CI: {
+        total: 0,
+        groups: [] as import("../src/metrics/report").GroupCount[],
+        highlights: [] as import("../src/metrics/report").GroupCount[],
+      },
+    },
+    trends: {},
+    previous_start: "2026-10-26",
+    previous_end: "2026-10-31",
     pull_requests: {
-      reviews:{items:[],diffs:[],timing:{},rounds:0,pending:[],queue_age:empty,weighted:null,changed_lines:null,timed:0,known_diffs:0},activity:{},merge_time:empty,merge_time_by_size:{},
+      reviews: {
+        items: [],
+        diffs: [],
+        timing: {},
+        rounds: 0,
+        pending: [],
+        queue_age: empty,
+        weighted: null,
+        changed_lines: null,
+        timed: 0,
+        known_diffs: 0,
+      },
+      activity: {},
+      merge_time: empty,
+      merge_time_by_size: {},
       rows: [],
       developers: {},
       repositories: {},
@@ -235,7 +274,9 @@ export function metrics(data: AppState) {
         opened: 0,
         closed: 0,
         merged: 0,
-        opened_coverage:0,closed_coverage:0,merged_coverage:0,
+        opened_coverage: 0,
+        closed_coverage: 0,
+        merged_coverage: 0,
         additions: 0,
         deletions: 0,
         lines_coverage: 0,

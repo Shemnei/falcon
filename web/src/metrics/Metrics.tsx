@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import Table from "../Table";
 import type { AppState, Edge, Item } from "../types";
 import { Search, Layers, Activity, Ban, MessageSquare } from "lucide-react";
 import { request } from "../api";
@@ -284,8 +285,8 @@ export default function Metrics({
                   </section>
                   <section className="chart-panel">
                     <h2>Observation comparison</h2>
-                    <div className="table-wrap">
-                      <table>
+                    <div>
+                      <Table aria-label="Observation comparison">
                         <thead>
                           <tr>
                             <th>{dimension}</th>
@@ -347,7 +348,7 @@ export default function Metrics({
                             },
                           )}
                         </tbody>
-                      </table>
+                      </Table>
                     </div>
                     {!labels.length && (
                       <p className="muted">No work matches these filters.</p>

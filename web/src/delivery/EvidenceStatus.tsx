@@ -31,8 +31,9 @@ export default function EvidenceStatus({
       role={status.state === "Failed" ? "alert" : "status"}
       className={`evidence-notice ${status.state === "Failed" ? "error" : "muted"}`}
     >
-      <strong>{label}:</strong> {evidenceLabel(status)}. Use Full refresh +
-      delivery to retry.
+      <strong>{label}:</strong> {evidenceLabel(status)}. Automatic GitHub
+      updates fill missing evidence; use Refresh or Retry incomplete to try
+      again now.
     </p>
   );
 }

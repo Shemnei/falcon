@@ -28,6 +28,7 @@ pub struct Runtime {
     /// Persisted process generation: reconnects cannot mistake reset revisions for stale data.
     pub epoch: u64,
     pub background_refresh: bool,
+    pub github_refresh: bool,
     pub store: Store,
     pub config: Config,
     pub preferences: Preferences,
@@ -64,6 +65,13 @@ impl Runtime {
                 scope: job.scope.clone(),
             };
             job.delivery_revoked |= !connections.accepts_delivery(&scope, &job.identity);
+            if job.delivery_revoked
+                && let Some(progress) = &mut job.github
+                && progress.component == falcon_sources::GitHubComponent::Upcoming
+            {
+                progress.cursor = Default::default();
+                progress.next_due = 0;
+            }
             if !connections.accepts_work(&scope, &job.identity) {
                 job.last_success = None;
                 job.state = "Superseded".into();
@@ -77,10 +85,14 @@ impl Runtime {
             demo_mode,
             epoch,
             background_refresh: !demo_mode && store.load("background_refresh")?,
+            github_refresh: !demo_mode
+                && store
+                    .load::<Option<bool>>("github_refresh")?
+                    .unwrap_or(true),
             jobs,
             config,
             preferences,
-            snapshot: store.load("snapshot")?,
+            snapshot: store.load_snapshot()?,
             store,
             settings_revision: 0,
             data_revision: 0,
@@ -111,6 +123,7 @@ impl Runtime {
             status: &self.status,
             jobs: &self.jobs,
             background_refresh: self.background_refresh,
+            github_refresh: self.github_refresh,
         }
     }
 
@@ -148,6 +161,7 @@ pub struct RefreshState<'a> {
     status: &'a str,
     jobs: &'a [crate::sync::SyncJob],
     background_refresh: bool,
+    github_refresh: bool,
 }
 
 #[derive(Serialize)]
@@ -200,6 +214,7 @@ pub fn router(state: AppState, web: PathBuf) -> Router {
         .route("/api/discover", post(discover))
         .route("/api/sync", post(crate::sync::start))
         .route("/api/sync/background", put(crate::sync::background_put))
+        .route("/api/sync/github", put(crate::sync::github_put))
         .route("/api/events", get(events))
         .route("/api/delivery", get(crate::delivery::get))
         .route("/api/metrics", get(metrics_get))
@@ -466,6 +481,13 @@ async fn settings_put(
                 scope: job.scope.clone(),
             };
             job.delivery_revoked |= !connections.accepts_delivery(&scope, &job.identity);
+            if job.delivery_revoked
+                && let Some(progress) = &mut job.github
+                && progress.component == falcon_sources::GitHubComponent::Upcoming
+            {
+                progress.cursor = Default::default();
+                progress.next_due = 0;
+            }
             if !connections.accepts_work(&scope, &job.identity) {
                 job.last_success = None;
                 job.state = "Superseded".into();
