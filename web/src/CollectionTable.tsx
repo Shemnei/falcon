@@ -20,6 +20,8 @@ export default function CollectionTable({
   open,
   extra,
   inclusion = false,
+  emptyMessage = "No matches.",
+  tracked = false,
 }: {
   label: string;
   entries: CollectionEntry[];
@@ -28,6 +30,8 @@ export default function CollectionTable({
   open?: (id: string) => void;
   extra?: (id: string) => ReactNode;
   inclusion?: boolean;
+  tracked?: boolean;
+  emptyMessage?: string;
 }) {
   const [search, setSearch] = useState("");
   const [group, setGroup] = useState("");
@@ -144,45 +148,49 @@ export default function CollectionTable({
           setPage(0);
         }}
       />
-      <div className="collection-controls">
-        <button
-          className="button"
-          disabled={!matches.length}
-          onClick={() => change([...new Set([...selected, ...matching])])}
-        >
-          {inclusion ? "Include" : "Select"} all {matches.length} matches
-        </button>
-        <button
-          className="button"
-          disabled={!matches.some((e) => chosen.has(e.id))}
-          onClick={() => change(selected.filter((id) => !matching.has(id)))}
-        >
-          {inclusion ? "Exclude" : "Clear"} matching
-        </button>
-        <span className="muted">
-          {selected.length} {inclusion ? "included" : "selected"} ·{" "}
-          {entries.length} total
-        </span>
-      </div>
+      {!tracked && (
+        <div className="collection-controls">
+          <button
+            className="button"
+            disabled={!matches.length}
+            onClick={() => change([...new Set([...selected, ...matching])])}
+          >
+            {inclusion ? "Include" : "Select"} all {matches.length} matches
+          </button>
+          <button
+            className="button"
+            disabled={!matches.some((e) => chosen.has(e.id))}
+            onClick={() => change(selected.filter((id) => !matching.has(id)))}
+          >
+            {inclusion ? "Exclude" : "Clear"} matching
+          </button>
+          <span className="muted">
+            {selected.length} {inclusion ? "included" : "selected"} ·{" "}
+            {entries.length} total
+          </span>
+        </div>
+      )}
       <div>
         <Table aria-label={label} controls={false}>
           <tbody>
             {matches.slice(current * 25, (current + 1) * 25).map((entry) => (
               <tr key={entry.id}>
-                <td className="collection-check">
-                  <input
-                    type="checkbox"
-                    aria-label={`${inclusion ? "Include" : "Select"} ${entry.label}`}
-                    checked={chosen.has(entry.id)}
-                    onChange={(e) =>
-                      change(
-                        e.target.checked
-                          ? [...selected, entry.id]
-                          : selected.filter((id) => id !== entry.id),
-                      )
-                    }
-                  />
-                </td>
+                {!tracked && (
+                  <td className="collection-check">
+                    <input
+                      type="checkbox"
+                      aria-label={`${inclusion ? "Include" : "Select"} ${entry.label}`}
+                      checked={chosen.has(entry.id)}
+                      onChange={(e) =>
+                        change(
+                          e.target.checked
+                            ? [...selected, entry.id]
+                            : selected.filter((id) => id !== entry.id),
+                        )
+                      }
+                    />
+                  </td>
+                )}
                 <td>
                   {open ? (
                     <button
@@ -201,30 +209,32 @@ export default function CollectionTable({
             ))}
           </tbody>
         </Table>
-        {!matches.length && <p className="field-help">No matches.</p>}
+        {!matches.length && <p className="field-help">{emptyMessage}</p>}
       </div>
-      <div className="collection-controls">
-        <button
-          className="button"
-          aria-label={`Previous ${label} page`}
-          disabled={!current}
-          onClick={() => setPage(current - 1)}
-        >
-          Previous
-        </button>
-        <span className="muted">
-          {matches.length ? current * 25 + 1 : 0}–
-          {Math.min((current + 1) * 25, matches.length)} of {matches.length}
-        </span>
-        <button
-          className="button"
-          aria-label={`Next ${label} page`}
-          disabled={(current + 1) * 25 >= matches.length}
-          onClick={() => setPage(current + 1)}
-        >
-          Next
-        </button>
-      </div>
+      {matches.length > 25 && (
+        <div className="collection-controls">
+          <button
+            className="button"
+            aria-label={`Previous ${label} page`}
+            disabled={!current}
+            onClick={() => setPage(current - 1)}
+          >
+            Previous
+          </button>
+          <span className="muted">
+            {matches.length ? current * 25 + 1 : 0}–
+            {Math.min((current + 1) * 25, matches.length)} of {matches.length}
+          </span>
+          <button
+            className="button"
+            aria-label={`Next ${label} page`}
+            disabled={(current + 1) * 25 >= matches.length}
+            onClick={() => setPage(current + 1)}
+          >
+            Next
+          </button>
+        </div>
+      )}
     </div>
   );
 }

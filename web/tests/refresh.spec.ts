@@ -439,7 +439,7 @@ test("item refresh updates an open detail progressively and background refresh c
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page
-    .getByRole("button", { name: "Storage & sync", exact: true })
+    .getByRole("tab", { name: "Storage & sync", exact: true })
     .click();
   const toggle = page.getByRole("checkbox", {
     name: "Gradual Jira / Linear refresh",

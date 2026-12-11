@@ -20,8 +20,7 @@ pub fn jira(config: &JiraConfig, since: Option<&str>, item: Option<&str>) -> Res
         return Ok(Vec::new());
     }
     let client = client()?;
-    let email = secret(&config.email_env)?;
-    let token = secret(&config.token_env)?;
+    let (email, token) = crate::credentials::jira(config)?;
     let mut items = Vec::new();
     let mut next: Option<String> = None;
     let base = config.base_url.trim_end_matches('/');
@@ -167,7 +166,7 @@ pub fn linear(config: &LinearConfig, since: Option<&str>, item: Option<&str>) ->
         return Ok(Vec::new());
     }
     let client = client()?;
-    let token = secret(&config.token_env)?;
+    let token = crate::credentials::linear(config)?;
     let mut items = Vec::new();
     let mut after: Option<String> = None;
     loop {

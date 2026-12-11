@@ -68,10 +68,17 @@ Use `just seed` to create a database without starting the server.
 
 Open **Settings** and use the GitHub, Jira, and Linear sections to opt in to
 repositories (`owner/repository`), Jira project keys, and Linear team keys.
-Use **Check connection** to verify authentication and **Discover scopes** to
+Use **Check connection** to verify authentication and **Add repositories/projects/teams** to
 pick accessible repositories/projects/teams, or enter their keys directly.
 Discovery only reads metadata; nothing is included until you select it and apply.
-Empty lists fetch nothing. Set Jira/Linear credential environment variables before launching.
+Empty lists fetch nothing. In Settings, enable Jira or Linear and enter your API
+token directly (Jira also needs the site URL and Atlassian email). **Save credentials**
+takes effect immediately, independently of Apply; **Check connection** verifies it.
+On Unix, credentials are stored in owner-only files in the local data directory's
+`credentials/` folder, outside the database and settings exports. Jira credentials
+are used only for the saved site. **Forget credentials** removes the local copy;
+configured environment variables are used when no matching local token exists.
+Environment variables also work on platforms without private credential file support.
 Tokens are not stored in configuration. GitHub uses the existing CLI identity.
 
 Developer mappings accept GitHub logins, Jira account IDs, and Linear user UUIDs.
@@ -79,12 +86,20 @@ Switching developers only filters the view; it never switches credentials.
 
 ### Settings
 
+Settings is a workspace page. Each tab has a direct link (for example,
+`#/settings/github`); switching tabs keeps your draft until you apply or discard it.
+Use **Cmd/Ctrl+K** to find settings by task (for example, `database path` or
+`release branch`). **Add GitHub repository** accepts `owner/name` or a GitHub
+URL; **Remove GitHub repository** searches tracked repositories. These commands
+save directly from workspace pages and edit the current draft inside Settings.
+
 - **GitHub / Jira / Linear:** searchable scope tables with 25 rows per page,
   Included/Available/Failed filters, GitHub organization filtering, and bulk
   include/exclude across matching loaded results. Paste newline/comma-separated
   identifiers to add many scopes. Release-branch overrides live in repository
-  rows. Discovery loads at most 100 scopes at a time; **Load more scopes** expands
-  the searchable collection without selecting anything automatically.
+  rows. **Find repositories/projects/teams** scans successive pages automatically.
+  Search or select while it runs; **Resume scan** retries an interrupted page
+  without clearing earlier results or draft selections.
 - **Developers:** searchable, paginated profiles with bulk removal and JSON-array
   import (`name`, `github`, `jira`, `linear`). Identity searches are bounded;
   Linear offers further pages. Shared identity mappings are highlighted. Rename
@@ -118,7 +133,7 @@ Switching developers only filters the view; it never switches credentials.
   `config.example.json` remains available as an import example.
 
 Edits stay in an isolated draft. **Apply** validates and atomically saves settings,
-preferences, and the scope-filtered cache. **Cancel** discards unapplied edits.
+preferences, and the scope-filtered cache. **Discard changes** resets unapplied edits.
 Removing a scope immediately removes its items from the current view/cache;
 historical observations remain stored. Apply remains available during refresh:
 results for removed scopes or changed source connections are discarded, and

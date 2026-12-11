@@ -210,6 +210,10 @@ pub fn router(state: AppState, web: PathBuf) -> Router {
         .route("/api/dependency-graph", get(dependency_graph))
         .route("/api/settings", put(settings_put))
         .route("/api/settings/validate", post(settings_validate))
+        .route(
+            "/api/settings/credential",
+            post(credential_status).put(credential_change),
+        )
         .route("/api/preferences", put(preferences_put))
         .route("/api/discover", post(discover))
         .route("/api/sync", post(crate::sync::start))
@@ -590,6 +594,60 @@ async fn discover(
     .await
     .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
     Ok(Json(result))
+}
+
+#[derive(Deserialize)]
+struct CredentialKey {
+    provider: falcon_sources::credentials::Service,
+    #[serde(default)]
+    site: String,
+}
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "lowercase")]
+enum CredentialEdit {
+    Save {
+        token: String,
+        #[serde(default)]
+        email: String,
+    },
+    Forget,
+}
+#[derive(Deserialize)]
+struct CredentialRequest {
+    #[serde(flatten)]
+    key: CredentialKey,
+    #[serde(flatten)]
+    edit: CredentialEdit,
+}
+async fn credential_status(
+    State(state): State<AppState>,
+    Json(key): Json<CredentialKey>,
+) -> ApiResult<Json<bool>> {
+    state
+        .runtime
+        .lock()
+        .expect("runtime lock")
+        .require_live_sources()?;
+    Ok(Json(falcon_sources::credentials::saved(
+        key.provider,
+        &key.site,
+    )?))
+}
+async fn credential_change(
+    State(state): State<AppState>,
+    Json(req): Json<CredentialRequest>,
+) -> ApiResult<Json<bool>> {
+    state
+        .runtime
+        .lock()
+        .expect("runtime lock")
+        .require_live_sources()?;
+    let (email, token) = match &req.edit {
+        CredentialEdit::Save { email, token } => (email.as_str(), Some(token.as_str())),
+        CredentialEdit::Forget => ("", None),
+    };
+    falcon_sources::credentials::change(req.key.provider, &req.key.site, email, token)?;
+    Ok(Json(token.is_some()))
 }
 
 async fn events(

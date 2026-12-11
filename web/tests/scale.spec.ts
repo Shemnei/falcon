@@ -53,9 +53,13 @@ test('hundreds of scopes and developers stay bounded, searchable and editable du
     data.settings.config = draft.config; data.settings.preferences = draft.preferences; data.settings.revision++;
     return route.fulfill({ json: data });
   });
+  let interrupted = false;
+  const pages: number[] = [];
   await page.route('**/api/discover', route => {
     const { cursor } = route.request().postDataJSON();
     const index = Number(cursor || 1);
+    pages.push(index);
+    if(index === 3 && !interrupted) { interrupted = true; return route.fulfill({status: 429, body: 'Rate limited'}); }
     return route.fulfill({ json: { choices: Array.from({ length: 100 }, (_, i) => ({ id: `org/available-${number((index - 1) * 100 + i)}`, label: `org/available-${number((index - 1) * 100 + i)}` })), next_cursor: index < 10 ? String(index + 1) : null, message: `Page ${index} of 10` } });
   });
   await page.goto('/');
@@ -65,33 +69,39 @@ test('hundreds of scopes and developers stay bounded, searchable and editable du
   await page.getByRole('menuitemradio', { name: 'Developer 199', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Developer 199’s workspace' })).toBeVisible();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  const settings = page.getByRole('dialog', { name: 'Workspace settings' });
+  const settings = page.getByRole('region', { name: 'Workspace settings' });
   const repos = settings.getByRole('table', { name: 'GitHub scopes' });
   await expect(repos.getByRole('row')).toHaveCount(25);
   await settings.getByLabel('Search GitHub scopes').fill('repo-19');
   await expect(repos.getByRole('row')).toHaveCount(10);
+  await settings.getByRole('button', { name: 'Add repositories' }).click();
   await settings.getByRole('button', { name: 'Exclude matching', exact: true }).click();
   expect(data.settings.config.repositories).toHaveLength(200);
-  await settings.getByRole('button', { name: 'Discover repositories' }).click();
-  await expect(settings.getByText('Page 1 of 10', { exact: true })).toBeVisible();
-  for (let i = 2; i <= 10; i++) {
-    await settings.getByRole('button', { name: 'Load more scopes' }).click();
-    await expect(settings.getByText(`Page ${i} of 10`, { exact: true })).toBeVisible();
-  }
+  await settings.getByRole('button', { name: 'Find repositories' }).click();
+  await settings.getByLabel('Search GitHub scopes').fill('available-199');
+  await settings.getByLabel('Include org/available-199').check();
+  await settings.getByRole('button', { name: 'Resume scan' }).click();
+  await expect(settings.getByText('1000 repositories found · Scan complete')).toBeVisible();
+  expect(pages).toEqual([1,2,3,3,4,5,6,7,8,9,10]);
+  await expect(settings.getByLabel('Include org/available-199')).toBeChecked();
   await settings.getByLabel('Search GitHub scopes').fill('available-999');
   await settings.getByRole('button', { name: 'Include all 1 matches', exact: true }).click();
   await settings.getByLabel('Search GitHub scopes').fill('repo-000');
+  await settings.getByLabel('Actions for org/repo-000').click();
+  await settings.getByText('Release branch', { exact: true }).click();
   await settings.getByLabel('Release branch for org/repo-000').fill('release/stable');
-  await settings.getByRole('button', { name: 'Jira', exact: true }).click();
+  await settings.getByRole('tab', { name: 'Jira', exact: true }).click();
   await expect(settings.getByRole('table', { name: 'Jira scopes' }).getByRole('row')).toHaveCount(25);
-  await settings.getByText('Paste multiple scopes', { exact: true }).click();
+  await settings.getByRole('button', { name: 'Add projects' }).click();
+  await settings.getByText('Enter projects manually', { exact: true }).click();
   await settings.getByLabel('Bulk Jira scopes').fill('NEW1, NEW2\nNEW1');
   await settings.getByRole('button', { name: 'Add all to draft' }).click();
-  await settings.getByRole('button', { name: 'Linear', exact: true }).click();
+  await settings.getByRole('tab', { name: 'Linear', exact: true }).click();
   await expect(settings.getByRole('table', { name: 'Linear scopes' }).getByRole('row')).toHaveCount(25);
   await settings.getByLabel('Search Linear scopes').fill('L199');
+  await settings.getByRole('button', { name:'Add teams' }).click();
   await settings.getByRole('button', { name: 'Exclude matching', exact: true }).click();
-  await settings.getByRole('button', { name: 'Developers', exact: true }).click();
+  await settings.getByRole('tab', { name: 'Developers', exact: true }).click();
   await expect(settings.getByRole('table', { name: 'developers' }).getByRole('row')).toHaveCount(25);
   await settings.getByLabel('Search developers', { exact: true }).fill('Developer 19');
   await settings.getByRole('button', { name: 'Select all 10 matches', exact: true }).click();
@@ -99,7 +109,7 @@ test('hundreds of scopes and developers stay bounded, searchable and editable du
   await expect(settings.getByRole('button', { name: 'Apply changes' })).toBeEnabled();
   await settings.getByRole('button', { name: 'Apply changes' }).click();
   await expect(settings.getByText('Settings saved', { exact: true })).toBeVisible();
-  expect(data.settings.config.repositories).toHaveLength(191);
+  expect(data.settings.config.repositories).toHaveLength(192);
   expect(data.settings.config.release_branches['org/repo-000']).toBe('release/stable');
   expect(data.settings.config.jira!.projects).toHaveLength(202);
   expect(data.settings.config.linear!.teams).toHaveLength(199);

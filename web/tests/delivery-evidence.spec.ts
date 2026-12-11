@@ -62,7 +62,7 @@ test("partial delivery jobs resume without resetting successful components", asy
   await page.goto("/");
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page
-    .getByRole("button", { name: "Storage & sync", exact: true })
+    .getByRole("tab", { name: "Storage & sync", exact: true })
     .click();
   await expect(
     page.getByText("Incomplete · Advisories: advisories: alerts forbidden"),

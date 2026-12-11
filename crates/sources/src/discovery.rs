@@ -143,8 +143,7 @@ fn jira_discovery(
         .as_ref()
         .context("Enable Jira and enter its instance URL first")?;
     let client = tickets::client()?;
-    let email = tickets::secret(&jira.email_env)?;
-    let token = tickets::secret(&jira.token_env)?;
+    let (email, token) = crate::credentials::jira(jira)?;
     let base = jira.base_url.trim_end_matches('/');
     let get = |path: &str, query: &[(&str, String)]| -> Result<Value> {
         crate::check_running()?;
@@ -243,7 +242,7 @@ fn linear_discovery(
 ) -> Result<Discovery> {
     let linear = config.linear.as_ref().context("Enable Linear first")?;
     let client = tickets::client()?;
-    let token = tickets::secret(&linear.token_env)?;
+    let token = crate::credentials::linear(linear)?;
     let request = |query: &str, variables: Value| -> Result<Value> {
         crate::check_running()?;
         let response: Value = crate::http::send(

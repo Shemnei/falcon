@@ -1319,11 +1319,6 @@ tbody tr:hover {
   top: 16px;
   z-index: 2;
 }
-.settings-modal {
-  width: 1000px;
-  height: min(760px, calc(100dvh - 70px));
-  display: flex;
-}
 .save-view-modal {
   width: 440px;
   padding: 34px;
@@ -1334,63 +1329,6 @@ tbody tr:hover {
 .save-view-modal .button-row {
   justify-content: flex-end;
   margin-top: 22px;
-}
-.settings-nav {
-  width: 215px;
-  flex-shrink: 0;
-  background: var(--panel);
-  border-right: 1px solid var(--line);
-  padding: 26px 15px;
-  display: flex;
-  flex-direction: column;
-}
-.settings-title {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 2px 11px 18px;
-  color: var(--violet);
-}
-.settings-title h2 {
-  font-size: var(--type-section);
-}
-.settings-nav .nav-label {
-  font-size: var(--type-micro);
-  margin-top: 8px;
-}
-.settings-nav .nav-item {
-  font-size: var(--type-label);
-}
-.settings-nav-note {
-  margin-top: auto;
-  padding: 20px 10px 0;
-  color: var(--muted);
-  font-size: var(--type-meta);
-  line-height: 2;
-}
-.settings-nav-note .live-dot {
-  margin-right: 5px;
-}
-.settings-nav-note small {
-  font-size: var(--type-meta);
-  color: var(--muted);
-}
-.settings-main {
-  min-width: 0;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-}
-.settings-heading {
-  padding: 30px 35px 20px;
-  border-bottom: 1px solid var(--line);
-}
-.settings-heading h2 {
-  font-size: var(--type-subtitle);
-  letter-spacing: -0.7px;
-}
-.settings-heading .eyebrow {
-  font-size: var(--type-micro);
 }
 .settings-scroll {
   padding: 23px 35px;
@@ -2635,17 +2573,8 @@ button.metric:focus-visible {
   .delivery-aside {
     display: none;
   }
-  .settings-modal {
-    width: 900px;
-  }
-  .settings-nav {
-    width: 185px;
-  }
   .settings-scroll {
     padding: 20px 24px;
-  }
-  .settings-heading {
-    padding: 25px 24px;
   }
   .welcome-private {
     display: none;
@@ -2755,44 +2684,6 @@ button.metric:focus-visible {
   .empty {
     padding: 35px 13px;
   }
-  .settings-modal {
-    max-width: calc(100vw - 16px);
-    height: calc(100dvh - 24px);
-    max-height: none;
-    flex-direction: column;
-  }
-  .settings-nav {
-    width: 100%;
-    padding: 12px;
-    flex-direction: row;
-    gap: 3px;
-    overflow-x: auto;
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
-    flex-shrink: 0;
-  }
-  .settings-title,
-  .settings-nav .nav-label,
-  .settings-nav-note {
-    display: none;
-  }
-  .settings-nav .nav-item {
-    font-size: var(--type-meta);
-    padding: 8px;
-    white-space: nowrap;
-  }
-  .settings-nav .nav-item svg {
-    display: none;
-  }
-  .settings-nav > div {
-    flex-shrink: 0;
-  }
-  .settings-main {
-    min-height: 0;
-  }
-  .settings-heading {
-    padding: 19px;
-  }
   .settings-scroll {
     padding: 18px;
   }
@@ -2805,9 +2696,6 @@ button.metric:focus-visible {
   .settings-footer-row .button {
     font-size: var(--type-meta);
     padding: 7px 9px;
-  }
-  .settings-modal .modal-close {
-    display: none;
   }
   .advisory-facts {
     grid-template-columns: 1fr 1fr;

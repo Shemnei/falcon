@@ -70,11 +70,14 @@ export default function SyncStatus({ data }: { data: AppState }) {
     .map(key);
   return (
     <div className="setting-card">
-      <h3>Scope jobs</h3>
+      <h3 data-setting="jobs" tabIndex={-1}>
+        Scope jobs
+      </h3>
       <label>
         <input
           type="checkbox"
           checked={github}
+          data-setting="auto-github"
           disabled={sending || data.settings.demo_mode}
           onChange={async (event) => {
             const enabled = event.target.checked;
@@ -102,6 +105,7 @@ export default function SyncStatus({ data }: { data: AppState }) {
         <input
           type="checkbox"
           checked={background}
+          data-setting="auto-tickets"
           disabled={sending}
           onChange={toggleBackground}
         />{" "}
@@ -156,24 +160,37 @@ export default function SyncStatus({ data }: { data: AppState }) {
           };
         })}
         extra={(id) => (
-          <details>
-            <summary>Component progress</summary>
-            {data.refresh.jobs
-              .filter(
-                (job) =>
-                  !job.item_id && key(job) === id && job.state !== "Superseded",
-              )
-              .map((job) => (
-                <p key={job.github?.component || job.source}>
-                  <strong>{job.github?.component || job.source}:</strong>{" "}
-                  {job.state}
-                  {job.github?.cursor.started
-                    ? ` · ${job.github.cursor.target || `page ${job.github.cursor.page} · ${job.github.cursor.fetched} fetched`}`
-                    : ""}
-                  {job.error ? ` · ${job.error}` : ""}
-                </p>
-              ))}
-          </details>
+          <>
+            {failed.includes(id) && (
+              <button
+                className="button"
+                disabled={data.refresh.syncing || sending}
+                onClick={() => refresh([id], false, true)}
+              >
+                Retry this scope
+              </button>
+            )}
+            <details>
+              <summary>Component progress</summary>
+              {data.refresh.jobs
+                .filter(
+                  (job) =>
+                    !job.item_id &&
+                    key(job) === id &&
+                    job.state !== "Superseded",
+                )
+                .map((job) => (
+                  <p key={job.github?.component || job.source}>
+                    <strong>{job.github?.component || job.source}:</strong>{" "}
+                    {job.state}
+                    {job.github?.cursor.started
+                      ? ` · ${job.github.cursor.target || `page ${job.github.cursor.page} · ${job.github.cursor.fetched} fetched`}`
+                      : ""}
+                    {job.error ? ` · ${job.error}` : ""}
+                  </p>
+                ))}
+            </details>
+          </>
         )}
       />
     </div>

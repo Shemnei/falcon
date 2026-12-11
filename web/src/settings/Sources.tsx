@@ -1,24 +1,31 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowUpRight, CheckCircle2, Search, ShieldCheck } from "lucide-react";
+import { CheckCircle2, Search } from "lucide-react";
 import type { Discovery, Draft, Provider, SyncJob } from "../types";
 import { request } from "../api";
 import { Spinner } from "../ui";
 import { Field, type UpdateDraft } from "./Settings";
 import Scopes from "./Scopes";
+import Credentials from "./Credentials";
 
 export default function Sources({
   provider,
+  demo,
+  scan,
   draft,
   update,
   environment,
+  applied,
   jobs,
   syncing,
   refresh,
 }: {
   provider: Provider;
+  demo: boolean;
+  scan: object | null;
   draft: Draft;
   update: UpdateDraft;
   environment: Record<string, boolean>;
+  applied: Draft["config"];
   jobs: SyncJob[];
   syncing: boolean;
   refresh: (
@@ -32,6 +39,14 @@ export default function Sources({
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const [discovered, setDiscovered] = useState<Discovery | null>(null);
+  const [picking, setPicking] = useState(false);
+  const [scanError, setScanError] = useState("");
+  const noun =
+    provider === "GitHub"
+      ? "repositories"
+      : provider === "Jira"
+        ? "projects"
+        : "teams";
   const controller = useRef<AbortController | null>(null);
   const { config } = draft;
   const connection =
@@ -47,6 +62,8 @@ export default function Sources({
   useEffect(() => {
     controller.current?.abort();
     setDiscovered(null);
+    setPicking(false);
+    setScanError("");
     setStatus("");
     setError("");
     setBusy("");
@@ -59,29 +76,40 @@ export default function Sources({
     setBusy(operation);
     setError("");
     try {
-      const result = await request<Discovery>(
-        "discover",
-        { config, provider, operation, cursor },
-        "POST",
-        abort.signal,
-      );
-      if (abort.signal.aborted) return;
-      if (operation === "Check") setStatus(result.message);
-      else
-        setDiscovered((previous) => ({
-          ...result,
-          choices: [
-            ...new Map(
-              [
-                ...(cursor ? previous?.choices || [] : []),
-                ...result.choices,
-              ].map((c) => [c.id, c]),
-            ).values(),
-          ],
-        }));
+      if (operation === "Scopes") setScanError("");
+      const seen = new Set<string>();
+      do {
+        const append = !!cursor;
+        const result = await request<Discovery>(
+          "discover",
+          { config, provider, operation, cursor },
+          "POST",
+          abort.signal,
+        );
+        if (abort.signal.aborted) return;
+        if (operation === "Check") setStatus(result.message);
+        else
+          setDiscovered((previous) => ({
+            ...result,
+            choices: [
+              ...new Map(
+                [
+                  ...(append ? previous?.choices || [] : []),
+                  ...result.choices,
+                ].map((c) => [c.id, c]),
+              ).values(),
+            ],
+          }));
+        cursor = result.next_cursor || undefined;
+        if (cursor && seen.has(cursor))
+          throw new Error("Scan paused: the source repeated a page cursor.");
+        if (cursor) seen.add(cursor);
+      } while (operation === "Scopes" && cursor);
     } catch (e) {
       if (!abort.signal.aborted)
-        setError(e instanceof Error ? e.message : String(e));
+        (operation === "Scopes" ? setScanError : setError)(
+          e instanceof Error ? e.message : String(e),
+        );
     } finally {
       if (!abort.signal.aborted) setBusy("");
     }
@@ -105,6 +133,11 @@ export default function Sources({
         d.config.jira.projects = values;
       else if (d.config.linear) d.config.linear.teams = values;
     });
+  useEffect(() => {
+    if (!scan || !enabled) return;
+    setPicking(true);
+    void run("Scopes");
+  }, [scan]);
   const envHelp = (name: string) =>
     name in environment
       ? environment[name]
@@ -122,7 +155,9 @@ export default function Sources({
       </p>
       <div className="setting-card">
         <div className="setting-card-title">
-          <h3>Connection</h3>
+          <h3 data-setting="connection" tabIndex={-1}>
+            Connection
+          </h3>
           {provider === "GitHub" ? (
             <span className="badge">GitHub CLI</span>
           ) : (
@@ -158,10 +193,6 @@ export default function Sources({
               Falcon uses your existing <code>gh</code> authentication. No token
               to copy, no credentials in the browser.
             </p>
-            <div className="terminal-line">
-              <span>$</span> gh auth login
-              <ShieldCheck size={14} />
-            </div>
           </>
         ) : enabled && provider === "Jira" && config.jira ? (
           <>
@@ -169,6 +200,7 @@ export default function Sources({
               <input
                 placeholder="https://company.atlassian.net"
                 value={config.jira.base_url}
+                data-setting="instance"
                 onChange={(e) =>
                   update((d) => {
                     d.config.jira!.base_url = e.target.value;
@@ -176,47 +208,62 @@ export default function Sources({
                 }
               />
             </Field>
-            <Field
-              label="Email environment variable"
-              help={envHelp(config.jira.email_env)}
-            >
-              <input
-                value={config.jira.email_env}
-                onChange={(e) =>
-                  update((d) => {
-                    d.config.jira!.email_env = e.target.value;
-                  })
-                }
-              />
-            </Field>
-            <Field
-              label="API token environment variable"
-              help={envHelp(config.jira.token_env)}
-            >
-              <input
-                value={config.jira.token_env}
-                onChange={(e) =>
-                  update((d) => {
-                    d.config.jira!.token_env = e.target.value;
-                  })
-                }
-              />
-            </Field>
+            <Credentials
+              key={config.jira.base_url}
+              provider="Jira"
+              site={config.jira.base_url}
+              demo={demo}
+            />
+            <details>
+              <summary>Use environment variables</summary>
+              <Field
+                label="Email environment variable"
+                help={envHelp(config.jira.email_env)}
+              >
+                <input
+                  value={config.jira.email_env}
+                  onChange={(e) =>
+                    update((d) => {
+                      d.config.jira!.email_env = e.target.value;
+                    })
+                  }
+                />
+              </Field>
+              <Field
+                label="API token environment variable"
+                help={envHelp(config.jira.token_env)}
+              >
+                <input
+                  value={config.jira.token_env}
+                  onChange={(e) =>
+                    update((d) => {
+                      d.config.jira!.token_env = e.target.value;
+                    })
+                  }
+                />
+              </Field>
+            </details>
           </>
         ) : enabled && config.linear ? (
-          <Field
-            label="API key environment variable"
-            help={envHelp(config.linear.token_env)}
-          >
-            <input
-              value={config.linear.token_env}
-              onChange={(e) =>
-                update((d) => {
-                  d.config.linear!.token_env = e.target.value;
-                })
-              }
-            />
-          </Field>
+          <>
+            <Credentials provider="Linear" site="" demo={demo} />
+            <details>
+              <summary>Use environment variables</summary>
+              <Field
+                label="API key environment variable"
+                help={envHelp(config.linear.token_env)}
+              >
+                <input
+                  value={config.linear.token_env}
+                  onChange={(e) =>
+                    update((d) => {
+                      d.config.linear!.token_env = e.target.value;
+                    })
+                  }
+                />
+              </Field>
+            </details>
+          </>
         ) : (
           <p>Enable this source to configure a connection.</p>
         )}
@@ -226,21 +273,10 @@ export default function Sources({
               className="button"
               disabled={!!busy}
               onClick={() => run("Check")}
+              data-setting="check"
             >
               {busy === "Check" ? <Spinner /> : <CheckCircle2 size={14} />}{" "}
               Check connection
-            </button>
-            <button
-              className="button"
-              disabled={!!busy}
-              onClick={() => run("Scopes")}
-            >
-              {busy === "Scopes" ? <Spinner /> : <Search size={14} />} Discover{" "}
-              {provider === "GitHub"
-                ? "repositories"
-                : provider === "Jira"
-                  ? "projects"
-                  : "teams"}
             </button>
           </div>
         )}
@@ -262,6 +298,47 @@ export default function Sources({
           draft={draft}
           update={update}
           discovered={discovered}
+          applied={
+            provider === "GitHub"
+              ? applied.repositories
+              : provider === "Jira"
+                ? applied.jira?.projects || []
+                : applied.linear?.teams || []
+          }
+          picking={picking}
+          togglePicker={() => setPicking(!picking)}
+          scanIncomplete={busy === "Scopes" || !!scanError}
+          discoveryControls={
+            <div className="scope-discovery">
+              <button
+                className="button"
+                disabled={!!busy}
+                onClick={() =>
+                  run(
+                    "Scopes",
+                    scanError
+                      ? discovered?.next_cursor || undefined
+                      : undefined,
+                  )
+                }
+              >
+                {busy === "Scopes" ? <Spinner /> : <Search size={14} />}
+                {scanError ? "Resume scan" : `Find ${noun}`}
+              </button>
+              <span role="status">
+                {busy === "Scopes"
+                  ? `Scanning · ${discovered?.choices.length || 0} ${noun} found so far`
+                  : discovered
+                    ? `${discovered.choices.length} ${noun} found${scanError ? " so far" : " · Scan complete"}`
+                    : "Search all pages available to this connection."}
+              </span>
+              {scanError && (
+                <p className="error" role="alert">
+                  {scanError}
+                </p>
+              )}
+            </div>
+          }
           values={values}
           change={setValues}
           jobs={jobs}
@@ -269,19 +346,6 @@ export default function Sources({
           refresh={refresh}
         />
       )}
-      <p className="settings-hint">
-        {discovered?.next_cursor && (
-          <button
-            className="button"
-            disabled={!!busy}
-            onClick={() => run("Scopes", discovered.next_cursor!)}
-          >
-            Load more scopes
-          </button>
-        )}
-        <ArrowUpRight size={13} /> Discovery reads metadata only. Apply changes,
-        then refresh to load work.
-      </p>
     </>
   );
 }

@@ -1,0 +1,115 @@
+.settings-page {
+  font-family: system-ui, sans-serif;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.settings-head {
+  padding: clamp(16px, 3vw, 34px) clamp(14px, 3vw, 44px) 0;
+  border-bottom: 1px solid var(--line);
+}
+.settings-head h1 {
+  margin: 0 0 16px;
+  font-size: var(--type-subtitle);
+  letter-spacing: -0.03em;
+}
+.settings-tabs {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+}
+.settings-tabs a {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 10px 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  text-decoration: none;
+  border-bottom: 2px solid transparent;
+}
+.settings-tabs a:is(:hover, [aria-selected="true"]) {
+  color: var(--text);
+  background: var(--panel);
+}
+.settings-tabs a[aria-selected="true"] {
+  border-color: var(--violet);
+}
+.settings-page .settings-scroll {
+  padding: 20px clamp(14px, 3vw, 44px);
+}
+.settings-scroll > * {
+  max-width: 68rem;
+}
+.settings-page :is(input, textarea, select, button) {
+  font-family: inherit;
+}
+.settings-page :is(code, .code-editor, .database-path) {
+  font-family: ui-monospace, monospace;
+}
+.settings-page .credential-fields {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px 18px 18px;
+  max-width: 36rem;
+  margin-block: 16px;
+}
+.credential-fields legend {
+  font-weight: 600;
+  padding-inline: 5px;
+}
+.settings-page .scope-actions {
+  margin: 0;
+}
+.scope-actions > summary {
+  color: var(--muted);
+  font-size: var(--type-label);
+}
+.settings-page .scope-row-actions {
+  flex-wrap: wrap;
+  margin-block: 8px;
+}
+.settings-page .scope-row-actions .icon-button {
+  width: auto;
+  padding-inline: 8px;
+}
+.settings-scroll > h2 {
+  font-size: var(--type-section);
+  margin-bottom: 6px;
+}
+.settings-page .setting-card {
+  background: var(--panel);
+  padding: clamp(14px, 2vw, 24px);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  margin: 14px 0;
+}
+.settings-page .section-description {
+  margin-bottom: 4px;
+  max-width: 66ch;
+}
+.scope-picker {
+  background: var(--panel);
+  border-inline-start: 2px solid var(--violet);
+  padding: 12px 16px;
+  margin: 16px 0;
+}
+.scope-discovery {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+.scope-discovery [role="status"] {
+  color: var(--muted);
+  font-size: var(--type-label);
+}
+.scope-discovery .error {
+  width: 100%;
+}
+.settings-page details > summary {
+  cursor: pointer;
+}

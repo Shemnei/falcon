@@ -84,16 +84,18 @@ export default function Developers({
         daily work or your team’s standup.
       </p>
       <div className="developer-tabs">
-        <button className="button" onClick={add}>
+        <button data-setting="profiles" className="button" onClick={add}>
           <Plus size={14} /> Add developer
         </button>
-        <button
-          className="button danger"
-          disabled={!checked.length}
-          onClick={() => remove(checked)}
-        >
-          Remove {checked.length} selected
-        </button>
+        {!!checked.length && (
+          <button
+            className="button danger"
+            disabled={!checked.length}
+            onClick={() => remove(checked)}
+          >
+            Remove {checked.length} selected
+          </button>
+        )}
       </div>
       <CollectionTable
         label="developers"
@@ -116,6 +118,7 @@ export default function Developers({
         </p>
         <textarea
           aria-label="Developer profiles JSON"
+          data-setting="profiles-import"
           rows={5}
           value={importText}
           placeholder={
@@ -275,6 +278,7 @@ function Identity({
       <div className="input-action identity-search">
         <input
           aria-label={`Search ${provider} identities`}
+          data-setting={`identity-${provider}`}
           placeholder="Find by name…"
           value={query}
           onChange={(e) => {

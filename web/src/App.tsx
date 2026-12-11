@@ -26,7 +26,13 @@ import { Avatar, Menu, MenuChoices, Modal, Spinner } from "./ui";
 import Workspace from "./work/Workspace";
 import Inbox from "./work/Inbox";
 import Detail from "./work/Detail";
-import Settings from "./settings/Settings";
+import Settings, { type SettingsHandle } from "./settings/Settings";
+import {
+  editRepository,
+  settingsRoute,
+  settingsSection,
+  type RepoAction,
+} from "./settings/commands";
 import Palette from "./Palette";
 import Delivery from "./delivery/Delivery";
 import Metrics from "./metrics/Metrics";
@@ -85,7 +91,11 @@ export default function App() {
     }
   }, [theme]);
   const [palette, setPalette] = useState(false);
-  const [settings, setSettings] = useState<SettingsPage | null>(null);
+  const settingsRef = useRef<SettingsHandle>(null);
+  const [jump, setJump] = useState<{
+    page: SettingsPage;
+    target: string;
+  } | null>(null);
   const [savingView, setSavingView] = useState(false);
   const [location, setLocation] = useState(currentLocation);
   const saves = useRef<Promise<unknown>>(Promise.resolve());
@@ -94,15 +104,21 @@ export default function App() {
   );
   const path = location.split("?")[0].slice(1);
   const params = new URLSearchParams(location.split("?")[1] || "");
-  const page = path.startsWith("/repos/")
-    ? "repository"
-    : path.startsWith("/items/")
-      ? "item"
-      : path === "/metrics"
-        ? "metrics"
-        : path === "/inbox"
-          ? "inbox"
-          : "work";
+  const settings =
+    path === "/settings" || path.startsWith("/settings/")
+      ? settingsSection(path)
+      : null;
+  const page = settings
+    ? "settings"
+    : path.startsWith("/repos/")
+      ? "repository"
+      : path.startsWith("/items/")
+        ? "item"
+        : path === "/metrics"
+          ? "metrics"
+          : path === "/inbox"
+            ? "inbox"
+            : "work";
   const decode = (value: string) => {
     try {
       return decodeURIComponent(value);
@@ -117,11 +133,7 @@ export default function App() {
   const filter =
     page === "work" ? workspaceFilter(storedFilter, params) : storedFilter;
   const delivery = useResource(
-    data &&
-      (page === "work" ||
-        page === "repository" ||
-        previewRepo ||
-        (palette && !settings))
+    data && (page === "work" || page === "repository" || previewRepo || palette)
       ? "delivery"
       : null,
     `${data?.delivery.epoch}:${data?.delivery.revision}`,
@@ -161,6 +173,9 @@ export default function App() {
       if (window.location.hash && window.location.hash !== current)
         history.replaceState(history.state, "", current);
       setLocation(current);
+      setJump((j) =>
+        j && current.split("?")[0] === `#${settingsRoute(j.page)}` ? j : null,
+      );
     };
     hash();
     window.addEventListener("hashchange", hash);
@@ -231,12 +246,21 @@ export default function App() {
       void savePreferences({ filter: next }).catch(reportError);
     }, 250);
   };
-  const openSettings = async (section: SettingsPage = "GitHub") => {
+  const openSettings = async (
+    section: SettingsPage = "GitHub",
+    target = "",
+  ) => {
+    if (settings) {
+      setJump({ page: section, target });
+      navigate(settingsRoute(section));
+      return;
+    }
     clearTimeout(saveTimer.current);
     try {
       await savePreferences({ filter });
       await reload();
-      setSettings(section);
+      setJump({ page: section, target });
+      navigate(settingsRoute(section));
     } catch (error) {
       reportError(error);
     }
@@ -248,6 +272,22 @@ export default function App() {
     } catch (e) {
       reportError(e);
     }
+  };
+  const changeRepo = async (action: RepoAction, name: string) => {
+    if (settingsRef.current) {
+      settingsRef.current.edit(action, name);
+      return;
+    }
+    await saves.current;
+    const { settings: s } = await request<AppState>("state");
+    const draft = { config: s.config, preferences: s.preferences };
+    editRepository(draft, action, name);
+    const next = await request<AppState>(
+      "settings",
+      { epoch: s.epoch, revision: s.revision, draft },
+      "PUT",
+    );
+    dispatch({ type: "receive", update: next });
   };
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
@@ -445,7 +485,8 @@ export default function App() {
               {data.settings.demo_mode ? "scopes seeded" : "scopes connected"}
             </div>
             <button
-              className="nav-item"
+              className={`nav-item${settings ? " active" : ""}`}
+              aria-current={settings ? "page" : undefined}
               aria-label="Settings"
               onClick={() => void openSettings()}
             >
@@ -469,6 +510,8 @@ export default function App() {
                   <ObjectLink kind="repo" href={repoHref(repoName)}>
                     {repoName}
                   </ObjectLink>
+                ) : settings ? (
+                  "Settings"
                 ) : page === "metrics" ? (
                   "Metrics"
                 ) : page === "item" ? (
@@ -530,7 +573,18 @@ export default function App() {
               ))}
             </details>
           )}
-          {page === "work" ? (
+          {settings ? (
+            <Settings
+              ref={settingsRef}
+              jump={jump}
+              initial={data}
+              page={settings}
+              onSaved={(next) =>
+                dispatch({ type: "receive", update: next, applyFilter: true })
+              }
+              onSync={sync}
+            />
+          ) : page === "work" ? (
             <Workspace
               data={data}
               filter={filter}
@@ -650,18 +704,6 @@ export default function App() {
             />
           </Modal>
         )}
-        {settings && (
-          <Settings
-            initial={data}
-            page={settings}
-            setPage={setSettings}
-            close={() => setSettings(null)}
-            onSaved={(next) => {
-              dispatch({ type: "receive", update: next, applyFilter: true });
-            }}
-            onSync={sync}
-          />
-        )}
         {savingView && (
           <SaveView
             names={Object.keys(data.settings.preferences.views)}
@@ -682,12 +724,14 @@ export default function App() {
             changeFilter={changeFilter}
             openItem={openItem}
             navigate={navigate}
-            openSettings={(section) => {
-              if (settings) setSettings(section);
-              else void openSettings(section);
-            }}
+            openSettings={openSettings}
+            repositories={
+              settingsRef.current?.repositories ??
+              data.settings.config.repositories
+            }
+            editRepository={changeRepo}
+            draftMode={!!settings}
             sync={sync}
-            settingsOnly={!!settings}
           />
         )}
       </div>

@@ -72,8 +72,8 @@ test('table density is shared across work, metrics and settings without shortcut
   await page.reload();
   await expect(page.locator('.data-table').first()).not.toHaveClass(/data-table-compact/);
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: 'Workspace settings' });
-  await dialog.getByRole('button', { name: 'Developers', exact: true }).click();
+  const dialog = page.getByRole('region', { name: 'Workspace settings' });
+  await dialog.getByRole('tab', { name: 'Developers', exact: true }).click();
   await expect(dialog.locator('.data-table').first()).toBeVisible();
   await dialog.getByRole('button', { name: /display$/ }).first().click();
   await page.getByRole('menuitemcheckbox', { name: 'Compact layout', exact: true }).click();
@@ -84,8 +84,8 @@ test('shared toolbar owns display options and clears settings filters together',
   await mockWorkspace(page);
   await page.goto('/');
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: 'Workspace settings' });
-  await dialog.getByRole('button', { name: 'Developers', exact: true }).click();
+  const dialog = page.getByRole('region', { name: 'Workspace settings' });
+  await dialog.getByRole('tab', { name: 'Developers', exact: true }).click();
   const collection = dialog.locator('.collection-manager').first();
   await expect(collection.getByRole('button', { name: /display$/ })).toHaveCount(1);
   await collection.getByRole('button', { name: 'Filters', exact: true }).click();
@@ -95,7 +95,7 @@ test('shared toolbar owns display options and clears settings filters together',
   await collection.getByRole('button', { name: 'Clear filters', exact: true }).click();
   await expect(collection.getByRole('combobox')).toHaveValue('');
   await expect(collection.getByRole('button', { name: 'Remove Selection: selected', exact: true })).toHaveCount(0);
-  await dialog.getByRole('button', { name: 'Close', exact: true }).first().click();
+  await page.getByRole('button', { name: /^Overview/ }).click();
   await page.getByRole('button', { name: 'Implement release inspection', exact: true }).click();
   await page.getByRole('tab', { name: /^Relationships/ }).click();
   const relationships = page.locator('.dependency-views');

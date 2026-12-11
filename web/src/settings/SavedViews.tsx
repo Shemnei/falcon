@@ -25,6 +25,7 @@ export default function SavedViews({
           help="Choose what opens when the local server starts."
         >
           <select
+            data-setting="startup"
             value={draft.preferences.default_view || ""}
             onChange={(e) =>
               update((d) => {
@@ -65,38 +66,42 @@ export default function SavedViews({
             {filter.developer || "All developers"} · grouped by{" "}
             {filter.group.toLowerCase()}
           </p>
-          <div className="input-action">
-            <input
-              aria-label={`Rename ${key}`}
-              value={renames[key] ?? key}
-              onChange={(e) =>
-                setRenames({ ...renames, [key]: e.target.value })
-              }
-            />
-            <button
-              className="button"
-              onClick={() => {
-                const next = (renames[key] ?? key).trim();
-                if (
-                  !next ||
-                  (next !== key && next in draft.preferences.views)
-                ) {
-                  setError("Choose a nonempty, unique view name.");
-                  return;
+          <details>
+            <summary>Rename view</summary>
+            <div className="input-action">
+              <input
+                aria-label={`Rename ${key}`}
+                data-setting="saved-views"
+                value={renames[key] ?? key}
+                onChange={(e) =>
+                  setRenames({ ...renames, [key]: e.target.value })
                 }
-                update((d) => {
-                  const value = d.preferences.views[key];
-                  delete d.preferences.views[key];
-                  d.preferences.views[next] = value;
-                  if (d.preferences.default_view === key)
-                    d.preferences.default_view = next;
-                });
-                setError("");
-              }}
-            >
-              Rename
-            </button>
-          </div>
+              />
+              <button
+                className="button"
+                onClick={() => {
+                  const next = (renames[key] ?? key).trim();
+                  if (
+                    !next ||
+                    (next !== key && next in draft.preferences.views)
+                  ) {
+                    setError("Choose a nonempty, unique view name.");
+                    return;
+                  }
+                  update((d) => {
+                    const value = d.preferences.views[key];
+                    delete d.preferences.views[key];
+                    d.preferences.views[next] = value;
+                    if (d.preferences.default_view === key)
+                      d.preferences.default_view = next;
+                  });
+                  setError("");
+                }}
+              >
+                Rename
+              </button>
+            </div>
+          </details>
         </div>
       ))}
       <div className="setting-card">
@@ -104,6 +109,7 @@ export default function SavedViews({
         <div className="input-action">
           <input
             aria-label="New view name"
+            data-setting="new-view"
             placeholder="e.g. Daily standup"
             value={name}
             onChange={(e) => setName(e.target.value)}

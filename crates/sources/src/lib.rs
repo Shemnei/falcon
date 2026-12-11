@@ -310,3 +310,4 @@ mod tests {
         assert_eq!((started, completed, failed), (200, 200, 29));
     }
 }
+pub mod credentials;

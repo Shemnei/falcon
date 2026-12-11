@@ -3,6 +3,11 @@ import { useMemo, useState } from "react";
 import { browserTree } from "./browser/model";
 import { repoHref } from "./objectLinks";
 import {
+  sections,
+  settingCommands,
+  type RepoAction,
+} from "./settings/commands";
+import {
   ArrowUpRight,
   Box,
   Layers,
@@ -67,7 +72,9 @@ export default function Palette({
   navigate,
   openSettings,
   sync,
-  settingsOnly,
+  repositories,
+  editRepository,
+  draftMode,
 }: {
   open: boolean;
   close: () => void;
@@ -77,14 +84,41 @@ export default function Palette({
   changeFilter: (filter: Partial<Filter>) => void;
   openItem: (id: string) => void;
   navigate: (path: string) => void;
-  openSettings: (page: SettingsPage) => void;
+  openSettings: (page: SettingsPage, target?: string) => void;
   sync: () => void;
-  settingsOnly: boolean;
+  repositories: string[];
+  editRepository: (action: RepoAction, name: string) => Promise<void>;
+  draftMode: boolean;
 }) {
   const [query, setQuery] = useState("");
+  const [action, setAction] = useState<RepoAction | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const name = query
+    .trim()
+    .replace(/^https:\/\/github\.com\//i, "")
+    .replace(/\/$/, "")
+    .toLowerCase();
+  const valid =
+    /^[a-z0-9][a-z0-9-]*\/[a-z0-9_.-]+$/i.test(name) &&
+    ![".", ".."].includes(name.split("/")[1]);
+  const existing = repositories.some((r) => r.toLowerCase() === name);
+  const change = async (repo: string) => {
+    if (!action || saving) return;
+    setSaving(true);
+    setError("");
+    try {
+      await editRepository(action, repo);
+      close();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
   const targets = useMemo(
-    () => (settingsOnly ? [] : jumpTargets(data, reports ?? [])),
-    [settingsOnly, data.data.snapshot, data.settings.config, reports],
+    () => jumpTargets(data, reports ?? []),
+    [data.data.snapshot, data.settings.config, reports],
   );
   const words = query.toLowerCase().trim().split(/\s+/);
   const matches = targets.filter((t) =>
@@ -103,17 +137,24 @@ export default function Palette({
         if (!value) close();
       }}
       label="Command palette"
+      shouldFilter={!action}
       className="command-dialog"
     >
       <div className="command-input">
         <Search size={19} />
         <Command.Input
           value={query}
-          onValueChange={setQuery}
+          onValueChange={(value) => {
+            setQuery(value);
+            setError("");
+          }}
+          readOnly={saving}
           placeholder={
-            settingsOnly
-              ? "Jump to a settings section…"
-              : "Jump to a repository, entity, or work item…"
+            action === "add"
+              ? "Enter owner/repository or a GitHub URL…"
+              : action === "remove"
+                ? "Search tracked repositories…"
+                : "Search settings, commands, or work…"
           }
           autoFocus
         />
@@ -123,163 +164,219 @@ export default function Palette({
         <Command.Empty>
           No matching destinations, work items, or commands.
         </Command.Empty>
-        {!settingsOnly && (
-          <>
-            {([true, false] as const).map((repos) => (
-              <Command.Group
-                key={String(repos)}
-                heading={repos ? "Repositories" : "Entities"}
-              >
-                {matches
-                  .filter((t) => (t.kind === "Repository") === repos)
-                  .slice(0, query.trim() ? 40 : 5)
-                  .map((t) => (
-                    <Command.Item
-                      key={t.id}
-                      value={t.id}
-                      keywords={[t.title, t.kind, t.context]}
-                      onSelect={run(() => navigate(t.href))}
-                    >
-                      {repos ? <Box size={16} /> : <Layers size={16} />}
-                      <span>
-                        {t.title}
-                        <small>
-                          {[t.kind, t.context].filter(Boolean).join(" · ")}
-                        </small>
-                      </span>
-                      <ArrowUpRight size={13} />
-                    </Command.Item>
-                  ))}
-              </Command.Group>
-            ))}
-            <Command.Group heading="Navigate">
-              <Command.Item onSelect={run(() => navigate("/work"))}>
-                <LayoutDashboard size={16} /> Work overview
-              </Command.Item>
-              <Command.Item
-                onSelect={run(() => navigate("/work?level=services"))}
-              >
-                <Workflow size={16} /> Browse services
-              </Command.Item>
-              <Command.Item onSelect={run(() => navigate("/metrics"))}>
-                Metrics
-              </Command.Item>
-              {(["Kanban", "List", "Graph"] as View[]).map((view) => (
+        {action ? (
+          <Command.Group
+            heading={`${action === "add" ? "Add" : "Remove"} GitHub repository · ${draftMode ? "Settings draft" : "Save to workspace"}`}
+          >
+            {action === "add" ? (
+              valid && !existing ? (
                 <Command.Item
-                  key={view}
-                  onSelect={run(() => {
-                    changeFilter({ view });
-                    navigate("/work");
-                  })}
+                  disabled={saving}
+                  onSelect={() => void change(name)}
                 >
-                  <LayoutDashboard size={16} /> View: {view}
+                  Add {name}
                 </Command.Item>
-              ))}
-            </Command.Group>
-            <Command.Group heading="Developer">
-              <Command.Item
-                onSelect={run(() => changeFilter({ developer: null }))}
-              >
-                <Users size={16} /> All developers
-              </Command.Item>
-              {data.settings.config.users.map((user) => (
-                <Command.Item
-                  key={user.name}
-                  onSelect={run(() => changeFilter({ developer: user.name }))}
-                >
-                  <Users size={16} /> Developer: {user.name}
-                </Command.Item>
-              ))}
-            </Command.Group>
-            <Command.Group heading="Actions">
-              <Command.Item
-                disabled={data.refresh.syncing}
-                onSelect={run(sync)}
-              >
-                Refresh sources
-              </Command.Item>
-              <Command.Item
-                onSelect={run(() =>
-                  changeFilter({ include_done: !filter.include_done }),
-                )}
-              >
-                Toggle completed work
-              </Command.Item>
-              <Command.Item
-                onSelect={run(() =>
-                  changeFilter({ favorites_only: !filter.favorites_only }),
-                )}
-              >
-                Toggle favorites
-              </Command.Item>
-              <Command.Item
-                onSelect={run(() =>
-                  changeFilter({ tickets_first: !filter.tickets_first }),
-                )}
-              >
-                Switch ticket / PR perspective
-              </Command.Item>
-              {(["Stage", "Developer", "Scope", "Readiness"] as Group[]).map(
-                (group) => (
+              ) : (
+                <p className="field-help">
+                  {existing
+                    ? "Already included."
+                    : "Enter the repository as owner/name."}
+                </p>
+              )
+            ) : (
+              repositories
+                .filter((r) => r.toLowerCase().includes(name))
+                .slice(0, 50)
+                .map((r) => (
                   <Command.Item
-                    key={group}
-                    onSelect={run(() => changeFilter({ group }))}
+                    key={r}
+                    disabled={saving}
+                    onSelect={() => void change(r)}
                   >
-                    Group by {group}
+                    Remove {r}
                   </Command.Item>
-                ),
+                ))
+            )}
+            {action === "remove" &&
+              !repositories.some((r) => r.toLowerCase().includes(name)) && (
+                <p className="field-help">No tracked repositories match.</p>
               )}
-            </Command.Group>
-            <Command.Group heading="Saved views">
-              {Object.entries(data.settings.preferences.views).map(
-                ([name, view]) => (
+            {error && (
+              <p role="alert" className="error">
+                {error}
+              </p>
+            )}
+          </Command.Group>
+        ) : (
+          <>
+            <>
+              {([true, false] as const).map((repos) => (
+                <Command.Group
+                  key={String(repos)}
+                  heading={repos ? "Repositories" : "Entities"}
+                >
+                  {matches
+                    .filter((t) => (t.kind === "Repository") === repos)
+                    .slice(0, query.trim() ? 40 : 5)
+                    .map((t) => (
+                      <Command.Item
+                        key={t.id}
+                        value={t.id}
+                        keywords={[t.title, t.kind, t.context]}
+                        onSelect={run(() => navigate(t.href))}
+                      >
+                        {repos ? <Box size={16} /> : <Layers size={16} />}
+                        <span>
+                          {t.title}
+                          <small>
+                            {[t.kind, t.context].filter(Boolean).join(" · ")}
+                          </small>
+                        </span>
+                        <ArrowUpRight size={13} />
+                      </Command.Item>
+                    ))}
+                </Command.Group>
+              ))}
+              <Command.Group heading="Navigate">
+                <Command.Item onSelect={run(() => navigate("/work"))}>
+                  <LayoutDashboard size={16} /> Work overview
+                </Command.Item>
+                <Command.Item
+                  onSelect={run(() => navigate("/work?level=services"))}
+                >
+                  <Workflow size={16} /> Browse services
+                </Command.Item>
+                <Command.Item onSelect={run(() => navigate("/metrics"))}>
+                  Metrics
+                </Command.Item>
+                {(["Kanban", "List", "Graph"] as View[]).map((view) => (
                   <Command.Item
-                    key={name}
+                    key={view}
                     onSelect={run(() => {
-                      changeFilter(view);
+                      changeFilter({ view });
                       navigate("/work");
                     })}
                   >
-                    {name}
+                    <LayoutDashboard size={16} /> View: {view}
                   </Command.Item>
-                ),
-              )}
-            </Command.Group>
-            <Command.Group heading="Work items">
-              {data.data.snapshot.items.map((item) => (
+                ))}
+              </Command.Group>
+              <Command.Group heading="Developer">
                 <Command.Item
-                  key={item.id}
-                  value={`${item.key} ${item.title}`}
-                  onSelect={run(() => openItem(item.id))}
+                  onSelect={run(() => changeFilter({ developer: null }))}
+                >
+                  <Users size={16} /> All developers
+                </Command.Item>
+                {data.settings.config.users.map((user) => (
+                  <Command.Item
+                    key={user.name}
+                    onSelect={run(() => changeFilter({ developer: user.name }))}
+                  >
+                    <Users size={16} /> Developer: {user.name}
+                  </Command.Item>
+                ))}
+              </Command.Group>
+              <Command.Group heading="Actions">
+                <Command.Item
+                  disabled={data.refresh.syncing}
+                  onSelect={run(sync)}
+                >
+                  Refresh sources
+                </Command.Item>
+                <Command.Item
+                  onSelect={run(() =>
+                    changeFilter({ include_done: !filter.include_done }),
+                  )}
+                >
+                  Toggle completed work
+                </Command.Item>
+                <Command.Item
+                  onSelect={run(() =>
+                    changeFilter({ favorites_only: !filter.favorites_only }),
+                  )}
+                >
+                  Toggle favorites
+                </Command.Item>
+                <Command.Item
+                  onSelect={run(() =>
+                    changeFilter({ tickets_first: !filter.tickets_first }),
+                  )}
+                >
+                  Switch ticket / PR perspective
+                </Command.Item>
+                {(["Stage", "Developer", "Scope", "Readiness"] as Group[]).map(
+                  (group) => (
+                    <Command.Item
+                      key={group}
+                      onSelect={run(() => changeFilter({ group }))}
+                    >
+                      Group by {group}
+                    </Command.Item>
+                  ),
+                )}
+              </Command.Group>
+              <Command.Group heading="Saved views">
+                {Object.entries(data.settings.preferences.views).map(
+                  ([name, view]) => (
+                    <Command.Item
+                      key={name}
+                      onSelect={run(() => {
+                        changeFilter(view);
+                        navigate("/work");
+                      })}
+                    >
+                      {name}
+                    </Command.Item>
+                  ),
+                )}
+              </Command.Group>
+              <Command.Group heading="Work items">
+                {data.data.snapshot.items.map((item) => (
+                  <Command.Item
+                    key={item.id}
+                    value={`${item.key} ${item.title}`}
+                    onSelect={run(() => openItem(item.id))}
+                  >
+                    <GitPullRequest size={16} />
+                    <span>
+                      {item.title}
+                      <small>{item.key}</small>
+                    </span>
+                    <ArrowUpRight size={13} />
+                  </Command.Item>
+                ))}
+              </Command.Group>
+            </>
+            <Command.Group heading="Settings">
+              {(["add", "remove"] as const).map((a) => (
+                <Command.Item
+                  key={a}
+                  keywords={[`${a} repo`, `${a} repository`]}
+                  onSelect={() => {
+                    setAction(a);
+                    setQuery("");
+                  }}
                 >
                   <GitPullRequest size={16} />
-                  <span>
-                    {item.title}
-                    <small>{item.key}</small>
-                  </span>
-                  <ArrowUpRight size={13} />
+                  {a === "add"
+                    ? "Add GitHub repository"
+                    : "Remove GitHub repository"}
+                </Command.Item>
+              ))}
+              {settingCommands.map(({ page, label, target, aliases }) => (
+                <Command.Item
+                  key={`${page}:${label}`}
+                  value={target ? `${sections[page]}: ${label}` : label}
+                  keywords={[aliases]}
+                  onSelect={run(() => openSettings(page, target))}
+                >
+                  <Settings size={16} /> {target ? `${sections[page]}: ` : ""}
+                  {label}
                 </Command.Item>
               ))}
             </Command.Group>
           </>
         )}
-        <Command.Group heading="Settings">
-          {(
-            [
-              "GitHub",
-              "Jira",
-              "Linear",
-              "Developers",
-              "Views",
-              "Storage",
-              "Advanced",
-            ] as SettingsPage[]
-          ).map((page) => (
-            <Command.Item key={page} onSelect={run(() => openSettings(page))}>
-              <Settings size={16} /> Settings: {page}
-            </Command.Item>
-          ))}
-        </Command.Group>
       </Command.List>
       <div className="command-footer">
         <span>

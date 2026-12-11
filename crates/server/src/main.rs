@@ -59,6 +59,7 @@ async fn run() -> anyhow::Result<()> {
     }
     let runtime = api::Runtime::new(store)?;
     if !runtime.demo_mode {
+        falcon_sources::credentials::configure(&path)?;
         falcon_sources::configure_github_cache(&path.join("falcon.sqlite"))?;
     }
     let (events, _) = tokio::sync::broadcast::channel(32);
