@@ -348,6 +348,11 @@ Dependency evidence supports:
 - Python: `pyproject.toml`, `uv.lock`, `poetry.lock`, `requirements.txt`.
 - Git submodules: `.gitmodules` identity hints and gitlink pinned commits.
 
+Dependabot alert collection follows GitHub’s `after` cursor. It requires alerts
+to be enabled and readable on that repository. A denied or disabled feed is
+unavailable evidence, not an empty list. Falcon does not use repository webhooks
+or require `admin:repo_hook` for its other GitHub reads.
+
 Dependabot security advisories are matched against resolved package versions
 at release commits. Advisory matching, internal ownership, and dependency changes
 share ecosystem-scoped package identities. Python (`pip`) names follow PEP 503:

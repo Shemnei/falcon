@@ -672,6 +672,14 @@ pub(crate) fn complete_job(
         {
             let now = chrono::Utc::now().timestamp();
             progress.next_due = (now + 60).max(falcon_sources::github_cooldown_until());
+            if progress.component == GitHubComponent::Advisories
+                && record
+                    .error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("HTTP 403") || e.contains("HTTP 404"))
+            {
+                progress.next_due = progress.next_due.max(now + progress.component.interval());
+            }
             let size = if progress.cursor.page_size == 0 {
                 25
             } else {
@@ -680,9 +688,7 @@ pub(crate) fn complete_job(
             if size > 5
                 && matches!(
                     progress.component,
-                    GitHubComponent::PullRequests
-                        | GitHubComponent::Releases
-                        | GitHubComponent::Advisories
+                    GitHubComponent::PullRequests | GitHubComponent::Releases
                 )
             {
                 progress.cursor.page = (progress.cursor.page.max(1) - 1) * size / 5 + 1;

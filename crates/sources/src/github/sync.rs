@@ -329,11 +329,20 @@ fn run_with(client: &impl GitHubRead, job: &crate::Job) -> Result<crate::ScopeRe
         }
         GitHubComponent::Advisories => {
             // This endpoint orders by update time, allowing an overlap-based delta.
-            let path = format!(
-                "repos/{repo}/dependabot/alerts?sort=updated&direction=desc&per_page={size}&page={}",
-                progress.cursor.page
+            let mut path = format!(
+                "repos/{repo}/dependabot/alerts?sort=updated&direction=desc&per_page={size}"
             );
-            let records = client.get(&path)?;
+            if let Some(after) = &progress.cursor.after {
+                path.push_str("&after=");
+                path.push_str(&urlencoding::encode(after));
+            }
+            let (records, next) = client.cursor_page(&path)?;
+            anyhow::ensure!(
+                next.is_none() || next != progress.cursor.after,
+                "GitHub repeated the advisory cursor"
+            );
+            let last = next.is_none();
+            progress.cursor.after = next;
             let records = records.as_array().context("Expected advisory list")?;
             let mut boundary = false;
             let records = records
@@ -349,7 +358,6 @@ fn run_with(client: &impl GitHubRead, job: &crate::Job) -> Result<crate::ScopeRe
                 .cloned()
                 .collect::<Vec<_>>();
             progress.cursor.fetched += records.len();
-            let count = records.len();
             let advisories = delivery::advisory_records(&records);
             progress.cursor.seen.extend(
                 advisories
@@ -361,7 +369,7 @@ fn run_with(client: &impl GitHubRead, job: &crate::Job) -> Result<crate::ScopeRe
                 merge_advisories: true,
                 ..Default::default()
             });
-            count < size || boundary
+            last || boundary
         }
     };
     if complete {
@@ -685,6 +693,13 @@ mod tests {
                 .cloned()
                 .context("Expected array")
         }
+        fn cursor_page(&self, path: &str) -> Result<(Value, Option<String>)> {
+            let page = self.get(path)?;
+            Ok((
+                page["rows"].clone(),
+                page["next"].as_str().map(str::to_owned),
+            ))
+        }
         fn graphql(&self, query: &str) -> Result<Value> {
             self.reads.borrow_mut().push(query.into());
             let mut responses = self.graphql.borrow_mut();
@@ -721,6 +736,24 @@ mod tests {
 
     fn record(number: u64) -> Value {
         json!({"number":number,"node_id":format!("PR{number}"),"state":"open","updated_at":"2026-01-01T10:00:00Z","merged_at":null,"user":{"login":"author"},"head":{"sha":"head"},"base":{"ref":"main","repo":{"default_branch":"main"}}})
+    }
+
+    #[test]
+    fn advisories_resume_with_server_cursor_even_for_a_short_page() {
+        let mut fake = Fake::default();
+        let mut job = job(GitHubComponent::Advisories);
+        let path = "repos/org/repo/dependabot/alerts?sort=updated&direction=desc&per_page=25";
+        fake.values
+            .insert(path.into(), json!({"next":"b+c=","rows":[{}]}));
+        fake.values
+            .insert(format!("{path}&after=b%2Bc%3D"), json!({"rows":[]}));
+        let first = run_with(&fake, &job).unwrap().github.unwrap();
+        assert_eq!(first.cursor.after.as_deref(), Some("b+c="));
+        assert!(!first.cursor.initialized);
+        job.github.as_mut().unwrap().progress = first;
+        let last = run_with(&fake, &job).unwrap().github.unwrap();
+        assert!(last.cursor.initialized);
+        assert!(last.cursor.after.is_none());
     }
 
     #[test]

@@ -100,11 +100,15 @@ fn gh_once(args: &[&str]) -> Result<Value> {
     let stderr = err
         .join()
         .map_err(|_| anyhow::anyhow!("GitHub stderr reader failed"))??;
+    decode_output(args, status.success(), &stdout, &stderr)
+}
+
+fn decode_output(args: &[&str], success: bool, stdout: &[u8], stderr: &[u8]) -> Result<Value> {
     let response = if args.contains(&"--include") {
-        match parse_response(&stdout) {
+        match parse_response(stdout) {
             Ok(response) => Some(response),
-            Err(_) if !status.success() => {
-                anyhow::bail!("{}", String::from_utf8_lossy(&stderr).trim())
+            Err(_) if !success => {
+                anyhow::bail!("{}", String::from_utf8_lossy(stderr).trim())
             }
             Err(error) => return Err(error),
         }
@@ -136,16 +140,27 @@ fn gh_once(args: &[&str]) -> Result<Value> {
             cooldown_until()
         );
     }
+    if let Some((code, _, body)) = &response
+        && *code >= 400
+    {
+        let body = serde_json::from_slice::<Value>(body).unwrap_or_default();
+        let message = body["message"]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| body.get("errors").map(Value::to_string))
+            .unwrap_or_else(|| "Request failed".into());
+        anyhow::bail!("GitHub HTTP {code}: {message}");
+    }
     anyhow::ensure!(
-        status.success(),
+        success || response.as_ref().is_some_and(|(code, _, _)| *code == 304),
         "{}",
-        String::from_utf8_lossy(&stderr).trim()
+        String::from_utf8_lossy(stderr).trim()
     );
     let value = match response {
         Some((code, headers, body)) => {
             serde_json::json!({"status":code,"headers":headers,"body":if body.is_empty() { Value::Null } else { serde_json::from_slice::<Value>(body)? }})
         }
-        None => serde_json::from_slice(&stdout)?,
+        None => serde_json::from_slice(stdout)?,
     };
     anyhow::ensure!(
         value.get("errors").is_none(),
@@ -179,6 +194,15 @@ fn parse_response(bytes: &[u8]) -> Result<(u16, BTreeMap<String, String>, &[u8])
 pub(crate) trait GitHubRead {
     fn get(&self, path: &str) -> Result<Value>;
     fn pages(&self, path: &str) -> Result<Vec<Value>>;
+    fn cursor_page(&self, path: &str) -> Result<(Value, Option<String>)> {
+        // The continuation lives in Link, not in the JSON array. Read both from
+        // one response; a body-only cache cannot represent the next page.
+        let response = gh(&["api", "--method", "GET", "--include", path])?;
+        Ok((
+            response["body"].clone(),
+            next_after(response["headers"]["link"].as_str())?,
+        ))
+    }
     fn graphql(&self, query: &str) -> Result<Value> {
         let response = gh(&[
             "api",
@@ -195,6 +219,24 @@ pub(crate) trait GitHubRead {
         );
         Ok(value)
     }
+}
+
+fn next_after(link: Option<&str>) -> Result<Option<String>> {
+    for part in link.unwrap_or_default().split(',') {
+        let mut fields = part.trim().split(';');
+        let target = fields.next().unwrap_or_default().trim();
+        if fields.any(|f| f.trim() == "rel=\"next\"") {
+            let url = reqwest::Url::parse(target.trim_start_matches('<').trim_end_matches('>'))?;
+            let cursor = url
+                .query_pairs()
+                .find(|(k, _)| k == "after")
+                .map(|(_, v)| v.into_owned())
+                .filter(|v| !v.is_empty())
+                .context("Missing GitHub after cursor in next page link")?;
+            return Ok(Some(cursor));
+        }
+    }
+    Ok(None)
 }
 
 pub(crate) struct GitHubCli;
@@ -242,10 +284,12 @@ impl GitHubRead for GitHubCli {
             let separator = if path.contains('?') { '&' } else { '?' };
             let value = self.get(&format!("{path}{separator}page={page}"))?;
             let batch = value.as_array().context("Expected array page")?;
-            if batch.is_empty() {
+            records.extend(batch.iter().cloned());
+            // This helper serves the numbered deployment-status lists (and
+            // release fixtures), all of which explicitly request 100 per page.
+            if batch.len() < 100 {
                 break;
             }
-            records.extend(batch.iter().cloned());
         }
         Ok(records)
     }
@@ -317,5 +361,42 @@ fn ci_summary(checks: &Value) -> String {
         format!("{cancelled} cancelled")
     } else {
         format!("{} checks passed", checks.len())
+    }
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+
+    #[test]
+    fn cli_nonzero_304_is_not_a_transport_failure() {
+        let args = ["api", "--include"];
+        let value = decode_output(
+            &args,
+            false,
+            b"HTTP/2.0 304 Not Modified\r\nEtag: x\r\n\r\n",
+            b"gh: HTTP 304",
+        )
+        .unwrap();
+        assert_eq!(value["status"], 304);
+        assert!(decode_output(&args, false, b"", b"connection failed").is_err());
+    }
+    #[test]
+    fn github_error_is_preferred_over_cli_scope_guess() {
+        let err=decode_output(&["--include"],false,b"HTTP/2.0 403 Forbidden\n\n{\"message\":\"Dependabot alerts are disabled for this repository.\"}",b"gh: This API operation needs the admin:repo_hook scope").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "GitHub HTTP 403: Dependabot alerts are disabled for this repository."
+        );
+    }
+    #[test]
+    fn reads_opaque_cursor_only_from_next_link() {
+        assert_eq!(next_after(Some("<https://api.github.com/x?before=a>; rel=\"prev\", <https://api.github.com/x?after=b%2Bc%3D>; rel=\"next\"" )).unwrap().as_deref(),Some("b+c="));
+        assert!(
+            next_after(Some("<https://api.github.com/x?before=a>; rel=\"prev\""))
+                .unwrap()
+                .is_none()
+        );
+        assert!(next_after(Some("<https://api.github.com/x?page=2>; rel=\"next\"")).is_err());
     }
 }
