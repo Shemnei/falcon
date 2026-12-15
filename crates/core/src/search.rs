@@ -4,27 +4,30 @@ use crate::{model::*, query};
 /// and a leading minus excludes a term. Unknown fields remain literal text.
 pub struct Search(Vec<Vec<String>>);
 
+pub fn tokens(input: &str) -> Vec<String> {
+    let mut terms = Vec::new();
+    let mut term = String::new();
+    let mut quoted = false;
+    for ch in input.chars() {
+        match ch {
+            '"' => quoted = !quoted,
+            c if c.is_whitespace() && !quoted => {
+                if !term.is_empty() {
+                    terms.push(std::mem::take(&mut term));
+                }
+            }
+            c => term.push(c),
+        }
+    }
+    if !term.is_empty() {
+        terms.push(term);
+    }
+    terms
+}
 impl Search {
     pub fn parse(input: &str) -> Self {
-        let mut terms = Vec::new();
-        let mut term = String::new();
-        let mut quoted = false;
-        for ch in input.chars() {
-            match ch {
-                '"' => quoted = !quoted,
-                c if c.is_whitespace() && !quoted => {
-                    if !term.is_empty() {
-                        terms.push(std::mem::take(&mut term));
-                    }
-                }
-                c => term.push(c),
-            }
-        }
-        if !term.is_empty() {
-            terms.push(term);
-        }
         let mut groups = vec![Vec::new()];
-        for term in terms {
+        for term in tokens(input) {
             if term == "OR" {
                 if !groups.last().unwrap().is_empty() {
                     groups.push(Vec::new());
@@ -81,18 +84,21 @@ impl Search {
                         Some(("requested", value)) => login("reviewRequests", value),
                         Some(("dev", value)) => {
                             item.people.iter().any(|p| has(p, value))
-                                || config.users.iter().any(|u| {
-                                    has(&u.name, value) && {
-                                        let ids = match item.source {
-                                            Source::GitHub => &u.github,
-                                            Source::Jira => &u.jira,
-                                            Source::Linear => &u.linear,
-                                        };
-                                        item.people.iter().any(|p| ids.contains(p))
-                                    }
-                                })
+                                || config
+                                    .users
+                                    .iter()
+                                    .any(|u| has(&u.name, value) && u.participates(item))
                         }
-                        Some(("ci", value)) => item.ci.as_ref().is_some_and(|ci| has(ci, value)),
+                        Some(("ci", value)) => item.ci().is_some_and(|ci| {
+                            has(&format!("{ci:?}"), value)
+                                || has(ci.dimension(), value)
+                                || (ci == Ci::Failed
+                                    && item.head_checks().is_some_and(|c| {
+                                        c.rows.iter().any(|r| {
+                                            r.outcome() == Ci::Failed && has(&r.name, value)
+                                        })
+                                    }))
+                        }),
                         Some(("is", "favorite")) => favorites.contains(&item.id),
                         Some(("is", "draft")) => item.raw["isDraft"].as_bool() == Some(true),
                         Some(("is", "ready")) => query::pr_state(item) == "Ready to merge",
@@ -127,8 +133,7 @@ mod tests {
             people: vec![],
             description: String::new(),
             updated_at: String::new(),
-            ci: None,
-            merge_status: None,
+            checks: None,
             raw: serde_json::json!({}),
         };
         let config = Config::default();

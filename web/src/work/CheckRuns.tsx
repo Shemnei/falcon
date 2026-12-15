@@ -1,44 +1,38 @@
 import { ExternalLink } from "lucide-react";
 import { safeUrl } from "../api";
-import { StatusChip } from "../StatusChip";
-import type { checks } from "./content";
+import { StatusChip } from "../components/domain/StatusChip";
+import type { CheckOutcome, Item } from "../types";
 
-const bucket = (status: string) => {
-  switch (status.toUpperCase()) {
-    case "FAILURE":
-    case "ERROR":
-    case "CANCELLED":
-    case "TIMED_OUT":
-    case "ACTION_REQUIRED":
-    case "STARTUP_FAILURE":
-      return "Needs attention";
-    case "PENDING":
-    case "IN_PROGRESS":
-    case "QUEUED":
-    case "WAITING":
-    case "REQUESTED":
-    case "EXPECTED":
-      return "In progress";
-    case "SUCCESS":
-      return "Passed";
-    default:
-      return "Other outcomes";
-  }
+const bucket: Record<CheckOutcome, string> = {
+  Failed: "Needs attention",
+  Cancelled: "Needs attention",
+  Pending: "In progress",
+  Passed: "Passed",
+  Skipped: "Other outcomes",
 };
-export default function CheckRuns({
-  runs,
-}: {
-  runs: ReturnType<typeof checks>;
-}) {
-  if (!runs.length)
-    return (
-      <p className="muted">No check runs recorded for this pull request.</p>
-    );
+export default function CheckRuns({ item }: { item: Item }) {
+  const runs = item.checks ?? [];
   return (
     <div className="pr-checks">
+      {item.head && (
+        <p className="field-help">
+          Head commit <code>{item.head}</code>
+        </p>
+      )}
+      {item.ci?.outcome === "Empty" && (
+        <p className="muted">
+          No check runs or commit statuses reported for this commit.
+        </p>
+      )}
+      {item.ci?.outcome === "Unavailable" && (
+        <p className="error">Checks unavailable. {item.check_error}</p>
+      )}
+      {(!item.ci || item.ci.outcome === "Incomplete") && (
+        <p className="muted">Checks incomplete. Results may be partial.</p>
+      )}
       {["Needs attention", "In progress", "Passed", "Other outcomes"].map(
         (group) => {
-          const rows = runs.filter((r) => bucket(r.status) === group);
+          const rows = runs.filter((r) => bucket[r.outcome] === group);
           return (
             rows.length > 0 && (
               <section key={group}>
@@ -49,19 +43,23 @@ export default function CheckRuns({
                   <div className="pr-check" key={i}>
                     <span>
                       <strong>{r.name || "Unnamed check"}</strong>
-                      {r.workflow && <small>{r.workflow}</small>}
+                      <small>
+                        {r.source === "CommitStatus"
+                          ? "Commit status"
+                          : "Check run"}
+                      </small>
                     </span>
                     <StatusChip
                       domain="ci"
                       value={r.status || "Unknown"}
                       compact
                     />
-                    {safeUrl(r.url) && (
+                    {r.url && safeUrl(r.url) && (
                       <a
                         href={safeUrl(r.url)}
                         target="_blank"
                         rel="noreferrer"
-                        aria-label={`Open ${r.name || "check"} run`}
+                        aria-label={`Open ${r.name || "check"} ${r.source === "CommitStatus" ? "status" : "run"}`}
                       >
                         <ExternalLink size={15} />
                       </a>

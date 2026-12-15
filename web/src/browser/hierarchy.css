@@ -1,0 +1,88 @@
+.browser-breadcrumbs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  flex-shrink: 0;
+  padding-bottom: 14px;
+  color: var(--muted);
+  font-size: var(--type-label);
+}
+.browser-breadcrumbs span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.browser-breadcrumbs button {
+  white-space: nowrap;
+}
+.browser-breadcrumbs [aria-current] {
+  color: var(--accent);
+}
+.browser-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 15px 0;
+}
+.browser-facts dt {
+  color: var(--muted);
+  font-size: var(--type-meta);
+  margin-bottom: 4px;
+}
+.browser-facts dd {
+  font-size: var(--type-label);
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.browser-card > p {
+  margin-top: 8px;
+  overflow-wrap: anywhere;
+}
+.browser-card .button-row {
+  gap: 5px;
+}
+.browser-card .button {
+  font-size: var(--type-meta);
+  padding: 5px;
+  white-space: normal;
+}
+.hierarchy-work .board-column {
+  min-width: 260px;
+}
+.hierarchy-work .page-heading h1 {
+  overflow-wrap: anywhere;
+}
+.hierarchy-work > .empty {
+  min-height: 0;
+  overflow: auto;
+}
+.workspace-breadcrumbs .hierarchy-home {
+  margin-left: auto;
+  color: var(--accent);
+}
+.workspace-breadcrumbs {
+  margin-bottom: 12px;
+}
+@media (max-width: 760px) {
+  .hierarchy-work .work-toolbar {
+    flex-wrap: wrap;
+  }
+  .hierarchy-work .toolbar-right {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .hierarchy-work .toolbar-right .inline-search {
+    display: flex;
+  }
+  .hierarchy-work .inline-search input {
+    width: 120px;
+  }
+  .hierarchy-work .page-heading {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .workspace-breadcrumbs {
+    margin-bottom: 7px;
+  }
+}

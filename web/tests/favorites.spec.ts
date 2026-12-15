@@ -1,3 +1,4 @@
+import {bootstrap,evidenceRoutes} from "./fixtures";
 import { expect, test } from "@playwright/test";
 import { rows, workspace, workResult } from "./fixtures";
 
@@ -34,8 +35,9 @@ for (const scenario of cases) {
     data.settings.preferences.filter.favorites_only = !scenario.text;
     data.settings.preferences.favorites = scenario.negative ? [] : [target.id];
     let queries = 0;
-    await page.route("**/api/state", (route) => route.fulfill({ json: data }));
-    await page.route("**/api/delivery", (route) =>
+    await evidenceRoutes(page,data);
+    await page.route("**/api/state", (route) => route.fulfill({ json:bootstrap(data)}));
+    await page.route("**/api/delivery/repositories*", (route) =>
       route.fulfill({ json: { repositories: [] } }),
     );
     await page.route("**/api/item?*", (route) =>
@@ -62,7 +64,7 @@ for (const scenario of cases) {
       data.settings.revision++;
       return route.fulfill({ json: { settings: data.settings } });
     });
-    await page.goto("/");
+    await page.goto("/#/work");
     const card = page.locator(".work-card").filter({
       has: page.getByRole("button", { name: target.title, exact: true }),
     });
@@ -79,8 +81,8 @@ for (const scenario of cases) {
     await expect(page.locator(".work-card")).toHaveCount(
       scenario.alternative ? 1 : 0,
     );
-    await expect(page.locator(".filter-summary")).toContainText(
-      `${scenario.alternative ? 1 : 0} items`,
+    await expect(page.getByRole('navigation', {name:'work pagination'})).toHaveText(
+      scenario.alternative ? '1 item' : '0 items',
     );
 
     // Toggle back through the palette; the removed item must reappear too.
@@ -101,7 +103,7 @@ for (const scenario of cases) {
         exact: true,
       }),
     ).toBeVisible();
-    await page.getByRole("button", { name: "Overview", exact: false }).click();
+    await page.getByRole("button", { name: "Issues & PRs", exact: false }).click();
     await expect(card).toBeVisible();
   });
 }

@@ -1,7 +1,36 @@
+import type { UpdateDraft } from "./useSettingsDraft";
+import { Menu, MenuChoices } from "../components/primitives/controls";
 import { useState } from "react";
-import { Bookmark, Trash2 } from "lucide-react";
-import type { Draft } from "../types";
-import { Field, type UpdateDraft } from "./Settings";
+import { Bookmark, Trash2, House, ArrowUpRight } from "lucide-react";
+import type { Draft, SavedView } from "../types";
+import { viewRoute } from "../navigation";
+import { destinations } from "../app/sections";
+import { Field } from "./Fields";
+
+export function describe({ path, params, filter }: SavedView) {
+  const work = path === "/work";
+  const title =
+    work && (params.trail || params.level)
+      ? "Browse services"
+      : (destinations.find((d) => d.route === path)?.label ??
+        (path.startsWith("/repos/") ? "Repository" : "Work detail"));
+  return [
+    title,
+    params.tab,
+    filter?.developer,
+    work && filter?.scope,
+    work && filter?.view,
+    work && filter?.favorites_only && "Favorites",
+    work && filter?.include_done && "Includes completed",
+    work && filter?.text,
+    params.focus,
+    params.q,
+    params.queue,
+    params.view,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
 
 export default function SavedViews({
   draft,
@@ -15,97 +44,130 @@ export default function SavedViews({
   const [error, setError] = useState("");
   return (
     <>
-      <p className="section-description">
-        Your workspace, arranged your way. Save combinations of filters,
-        grouping, and perspective.
-      </p>
-      <div className="setting-card">
+      <div className="setting-card startup-view">
         <Field
           label="Startup view"
-          help="Choose what opens when the local server starts."
+          help="Choose what opens when Falcon opens without a link."
         >
-          <select
-            data-setting="startup"
-            value={draft.preferences.default_view || ""}
-            onChange={(e) =>
-              update((d) => {
-                d.preferences.default_view = e.target.value || null;
-              })
-            }
+          <Menu
+            label={draft.preferences.default_view || "Delivery overview"}
+            ariaLabel="Startup view"
+            setting="startup"
           >
-            <option value="">Resume last view</option>
-            {Object.keys(draft.preferences.views).map((name) => (
-              <option key={name}>{name}</option>
-            ))}
-          </select>
-        </Field>
-      </div>
-      {Object.entries(draft.preferences.views).map(([key, filter]) => (
-        <div className="setting-card" key={key}>
-          <div className="setting-card-title">
-            <h3>
-              <Bookmark size={14} /> {key}
-            </h3>
-            <button
-              className="icon-button danger"
-              aria-label={`Delete view ${key}`}
-              onClick={() =>
+            <MenuChoices
+              label="Startup view"
+              value={draft.preferences.default_view || ""}
+              options={[
+                { value: "", label: "Delivery overview" },
+                ...Object.keys(draft.preferences.views).map((value) => ({
+                  value,
+                  label: value,
+                })),
+              ]}
+              onChange={(value) =>
                 update((d) => {
-                  delete d.preferences.views[key];
-                  if (d.preferences.default_view === key)
-                    d.preferences.default_view = null;
+                  d.preferences.default_view = value || null;
                 })
               }
-            >
-              <Trash2 size={15} />
-            </button>
-          </div>
-          <p>
-            {filter.view} ·{" "}
-            {filter.tickets_first ? "Tickets first" : "PRs first"} ·{" "}
-            {filter.developer || "All developers"} · grouped by{" "}
-            {filter.group.toLowerCase()}
-          </p>
-          <details>
-            <summary>Rename view</summary>
-            <div className="input-action">
-              <input
-                aria-label={`Rename ${key}`}
-                data-setting="saved-views"
-                value={renames[key] ?? key}
-                onChange={(e) =>
-                  setRenames({ ...renames, [key]: e.target.value })
-                }
-              />
-              <button
-                className="button"
-                onClick={() => {
-                  const next = (renames[key] ?? key).trim();
-                  if (
-                    !next ||
-                    (next !== key && next in draft.preferences.views)
-                  ) {
-                    setError("Choose a nonempty, unique view name.");
-                    return;
-                  }
-                  update((d) => {
-                    const value = d.preferences.views[key];
-                    delete d.preferences.views[key];
-                    d.preferences.views[next] = value;
-                    if (d.preferences.default_view === key)
-                      d.preferences.default_view = next;
-                  });
-                  setError("");
-                }}
+            />
+          </Menu>
+        </Field>
+      </div>
+      <div className="saved-directory">
+        {Object.entries(draft.preferences.views).map(([key, view]) => (
+          <div className="saved-row" key={key}>
+            <div>
+              <a
+                href={`#${viewRoute(view)}`}
+                className="saved-link"
+                target="_blank"
+                rel="noreferrer"
+                aria-label={`Open ${key} in new tab`}
               >
-                Rename
+                <Bookmark size={14} /> {key} <ArrowUpRight size={14} />
+              </a>
+              <p>{describe(view)}</p>
+            </div>
+            <div className="saved-actions">
+              {draft.preferences.default_view === key ? (
+                <span className="badge">
+                  <House size={13} /> Startup
+                </span>
+              ) : (
+                <button
+                  className="icon-button"
+                  aria-label={`Set ${key} as startup view`}
+                  title="Set as startup view"
+                  onClick={() =>
+                    update((d) => {
+                      d.preferences.default_view = key;
+                    })
+                  }
+                >
+                  <House size={15} />
+                </button>
+              )}
+              <button
+                className="icon-button danger"
+                aria-label={`Delete view ${key}`}
+                onClick={() =>
+                  update((d) => {
+                    delete d.preferences.views[key];
+                    if (d.preferences.default_view === key)
+                      d.preferences.default_view = null;
+                  })
+                }
+              >
+                <Trash2 size={15} />
               </button>
             </div>
-          </details>
-        </div>
-      ))}
+            <details>
+              <summary>Rename view</summary>
+              <div className="input-action">
+                <input
+                  aria-label={`Rename ${key}`}
+                  data-setting="saved-views"
+                  value={renames[key] ?? key}
+                  onChange={(e) =>
+                    setRenames({ ...renames, [key]: e.target.value })
+                  }
+                />
+                <button
+                  className="button"
+                  onClick={() => {
+                    const next = (renames[key] ?? key).trim();
+                    if (
+                      !next ||
+                      (next !== key && next in draft.preferences.views)
+                    ) {
+                      setError("Choose a nonempty, unique view name.");
+                      return;
+                    }
+                    update((d) => {
+                      const value = d.preferences.views[key];
+                      delete d.preferences.views[key];
+                      d.preferences.views[next] = value;
+                      if (d.preferences.default_view === key)
+                        d.preferences.default_view = next;
+                    });
+                    setError("");
+                  }}
+                >
+                  Rename
+                </button>
+              </div>
+            </details>
+          </div>
+        ))}
+        {!Object.keys(draft.preferences.views).length && (
+          <p className="field-help">
+            Save a view from a collection to keep its filters and display
+            settings here.
+          </p>
+        )}
+      </div>
       <div className="setting-card">
-        <h3>Save current view</h3>
+        <h3>Save current work filters</h3>
         <div className="input-action">
           <input
             aria-label="New view name"
@@ -124,9 +186,11 @@ export default function SavedViews({
                 return;
               }
               update((d) => {
-                d.preferences.views[key] = structuredClone(
-                  d.preferences.filter,
-                );
+                d.preferences.views[key] = {
+                  path: "/work",
+                  params: {},
+                  filter: structuredClone(d.preferences.filter),
+                };
               });
               setName("");
               setError("");

@@ -1,15 +1,15 @@
 import { useEffect, useState } from "react";
 import { request } from "../api";
-import { Field } from "./Settings";
+import { Field } from "./Fields";
 
 export default function Credentials({
   provider,
   site,
-  demo,
+  onChange,
 }: {
   provider: "Jira" | "Linear";
   site: string;
-  demo: boolean;
+  onChange: () => void;
 }) {
   const [stored, setStored] = useState(false),
     [email, setEmail] = useState(""),
@@ -18,19 +18,18 @@ export default function Credentials({
     [error, setError] = useState("");
   useEffect(() => {
     const abort = new AbortController();
-    if (!demo)
-      request<boolean>(
-        "settings/credential",
-        { provider, site },
-        "POST",
-        abort.signal,
-      )
-        .then(setStored)
-        .catch((e) => {
-          if (!abort.signal.aborted) setError(e.message);
-        });
+    request<boolean>(
+      "settings/credential",
+      { provider, site },
+      "POST",
+      abort.signal,
+    )
+      .then(setStored)
+      .catch((e) => {
+        if (!abort.signal.aborted) setError(e.message);
+      });
     return () => abort.abort();
-  }, [provider, site, demo]);
+  }, [provider, site]);
   const change = async (action: "save" | "forget") => {
     setBusy(true);
     setError("");
@@ -49,13 +48,13 @@ export default function Credentials({
       );
       setToken("");
       setEmail("");
+      onChange();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
   };
-  if (demo) return <p>Demo workspace · live connections are disabled.</p>;
   return (
     <fieldset className="credential-fields" disabled={busy}>
       <legend>

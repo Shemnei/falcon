@@ -1,9 +1,9 @@
 use crate::{
-    model::{Advisory, Release},
+    model::{Advisory, Dependency, Release},
     package::PackageKey,
 };
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy, serde::Serialize)]
 pub enum Exposure {
     Affected,
     Unaffected,
@@ -11,8 +11,15 @@ pub enum Exposure {
 }
 
 pub fn exposure(release: &Release, advisory: &Advisory) -> Exposure {
+    assess(release, advisory).0
+}
+
+pub(crate) fn assess<'a>(
+    release: &'a Release,
+    advisory: &Advisory,
+) -> (Exposure, Vec<&'a Dependency>) {
     if !release.inventory.status.is_fresh() {
-        return Exposure::Unknown;
+        return (Exposure::Unknown, vec![]);
     }
     let key = PackageKey::new(&advisory.ecosystem, &advisory.package);
     let dependencies: Vec<_> = release
@@ -22,11 +29,15 @@ pub fn exposure(release: &Release, advisory: &Advisory) -> Exposure {
         .iter()
         .filter(|d| PackageKey::new(&d.ecosystem, &d.name) == key)
         .collect();
+    (evaluate(&dependencies, advisory), dependencies)
+}
+
+fn evaluate(dependencies: &[&Dependency], advisory: &Advisory) -> Exposure {
     if dependencies.is_empty() {
         return Exposure::Unknown;
     }
     let mut unknown = false;
-    for d in &dependencies {
+    for d in dependencies {
         if !d.resolved {
             // Only a resolution from the same package directory covers a declaration.
             // A lockfile elsewhere in a monorepo must not hide an unresolved consumer.

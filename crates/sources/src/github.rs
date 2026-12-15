@@ -10,17 +10,15 @@ use serde_json::Value;
 use std::{
     collections::BTreeMap,
     io::Read,
-    path::Path,
     process::{Command, Stdio},
     sync::Mutex,
     time::{Duration, Instant},
 };
 static RATE_LIMIT_UNTIL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static CACHE: Mutex<Option<falcon_core::store::Store>> = Mutex::new(None);
+static CACHE: Mutex<Option<falcon_storage::GitHubCache>> = Mutex::new(None);
 
-pub fn configure_cache(path: &Path) -> Result<()> {
-    *CACHE.lock().expect("GitHub cache lock") = Some(falcon_core::store::Store::open(path)?);
-    Ok(())
+pub fn configure_cache(cache: falcon_storage::GitHubCache) {
+    *CACHE.lock().expect("GitHub cache lock") = Some(cache);
 }
 
 pub fn cooldown_until() -> i64 {
@@ -247,7 +245,7 @@ impl GitHubRead for GitHubCli {
             .lock()
             .expect("GitHub cache lock")
             .as_ref()
-            .map(|store| store.github_response(path))
+            .map(|cache| cache.get(path))
             .transpose()?
             .flatten();
         // Git objects are immutable. Revalidating mutable endpoints is essential:
@@ -271,8 +269,8 @@ impl GitHubRead for GitHubCli {
                 .context("GitHub returned 304 without cached evidence");
         }
         let value = response["body"].clone();
-        if let Some(store) = CACHE.lock().expect("GitHub cache lock").as_ref() {
-            store.save_github_response(path, response["headers"]["etag"].as_str(), &value)?;
+        if let Some(cache) = CACHE.lock().expect("GitHub cache lock").as_ref() {
+            cache.put(path, response["headers"]["etag"].as_str(), &value)?;
         }
         Ok(value)
     }
@@ -296,72 +294,34 @@ impl GitHubRead for GitHubCli {
 }
 
 pub fn sync_item(repo: &str, item: &str) -> Result<(Vec<Item>, Option<RepositoryObservation>)> {
+    Ok((vec![sync_item_with(&GitHubCli, repo, item)?], None))
+}
+
+fn sync_item_with(client: &impl GitHubRead, repo: &str, item: &str) -> Result<Item> {
     let number = item.rsplit('#').next().context("Missing PR number")?;
     anyhow::ensure!(number.parse::<u64>().is_ok(), "Invalid PR number");
-    let value = GitHubCli.get(&format!("repos/{repo}/pulls/{number}"))?;
+    let value = client.get(&format!("repos/{repo}/pulls/{number}"))?;
     let mut item = sync::pull_request(repo, &value);
     let mut cursor = GitHubCursor {
         page: 1,
         ..Default::default()
     };
     loop {
-        let (updated, done) = sync::enrich(&GitHubCli, &item, &mut cursor)?;
+        // Discovery is already authoritative even when a later connection fails.
+        let (updated, done) = match sync::enrich(client, &item, &mut cursor) {
+            Ok(page) => page,
+            Err(error) => {
+                item.raw["githubDetailError"] = Value::String(format!("{error:#}"));
+                break;
+            }
+        };
         item = updated;
         if done {
             break;
         }
         cursor.page += 1;
     }
-    Ok((vec![item], None))
-}
-
-fn ci_summary(checks: &Value) -> String {
-    let Some(checks) = checks.as_array().filter(|v| !v.is_empty()) else {
-        return "Unknown / no checks".into();
-    };
-    let mut failures = Vec::new();
-    let mut pending = 0;
-    let mut cancelled = 0;
-    for check in checks {
-        let state = text(check, "state");
-        let conclusion = text(check, "conclusion");
-        let status = text(check, "status");
-        if [
-            "FAILURE",
-            "ERROR",
-            "TIMED_OUT",
-            "ACTION_REQUIRED",
-            "STARTUP_FAILURE",
-            "STALE",
-        ]
-        .contains(&conclusion.as_str())
-            || ["FAILURE", "ERROR"].contains(&state.as_str())
-        {
-            failures.push(
-                check["name"]
-                    .as_str()
-                    .or(check["context"].as_str())
-                    .unwrap_or("check"),
-            );
-        } else if conclusion == "CANCELLED" {
-            cancelled += 1;
-        } else if (!status.is_empty() && status != "COMPLETED")
-            || state == "PENDING"
-            || (!["SUCCESS", "NEUTRAL", "SKIPPED"].contains(&conclusion.as_str())
-                && state != "SUCCESS")
-        {
-            pending += 1;
-        }
-    }
-    if !failures.is_empty() {
-        format!("Failed: {}", failures.join(", "))
-    } else if pending > 0 {
-        format!("{pending} pending / {} checks", checks.len())
-    } else if cancelled > 0 {
-        format!("{cancelled} cancelled")
-    } else {
-        format!("{} checks passed", checks.len())
-    }
+    Ok(item)
 }
 
 #[cfg(test)]

@@ -1,22 +1,33 @@
+import ViewTabs from "../components/collection/ViewTabs";
 import {
   ArrowUpRight,
   Star,
   Maximize2,
   ArrowLeft,
-  X,
   RefreshCw,
+  GitPullRequest,
+  Ticket,
+  FileText,
+  Users,
 } from "lucide-react";
-import type { AppState, Item } from "../types";
+import type { AppState, Item, Snapshot } from "../types";
+import { empty } from "./evidence";
 import { safeUrl, request } from "../api";
-import { Avatar, Modal, LoadError, Spinner } from "../ui";
+import { investigationVersion } from "../state";
+import { Avatar, Spinner } from "../components/primitives/controls";
+import { ResourceStatus } from "../components/primitives/ResourceStatus";
 import { useResource } from "../useResource";
-import { StatusChip } from "../StatusChip";
+import { useJobs } from "../useJobs";
+import { ciLabel, StatusChip } from "../components/domain/StatusChip";
 import { lazy, Suspense, useId, useMemo, useState } from "react";
-import { comments, checks } from "./content";
+import { comments } from "./content";
 import PrSidebar from "./PrSidebar";
+import { WorkSummary } from "../entities/WorkSummary";
+import { EntityHeader, Section, Split } from "../entities/Layout";
 import CheckRuns from "./CheckRuns";
-import { ObjectLink, scopeHref, developerHref } from "../objectLinks";
-import { itemRoute } from "../navigation";
+import { ObjectLink, scopeHref, Account } from "../objectLinks";
+import { Inspector } from "../components/workspace/Inspector";
+import { currentParams, patchRoute, itemRoute } from "../navigation";
 const RichText = lazy(() => import("../RichText"));
 const Relationships = lazy(() => import("./Relationships"));
 
@@ -35,6 +46,7 @@ function ItemDetail({
   openRepo,
   backLabel = "Back to work",
   context,
+  history,
   dependencyParams,
 }: {
   id: string;
@@ -47,12 +59,17 @@ function ItemDetail({
   openRepo: (name: string) => void;
   backLabel?: string;
   context?: string;
+  history?: Snapshot;
   dependencyParams?: URLSearchParams;
 }) {
-  const cached = data.data.snapshot.items.find((item) => item.id === id);
+  const cached = history?.items.find((item) => item.id === id);
   const [refreshError, setRefreshError] = useState("");
   const [sending, setSending] = useState(false);
-  const job = data.refresh.jobs.find((job) => job.item_id === id);
+  const jobs = useJobs(
+    data.refresh,
+    context ? null : `?item_id=${encodeURIComponent(id)}`,
+  );
+  const job = jobs.data?.jobs[0];
   const refresh = async () => {
     setSending(true);
     setRefreshError("");
@@ -65,8 +82,8 @@ function ItemDetail({
     }
   };
   const detail = useResource(
-    cached && cached.raw === undefined && !context ? id : null,
-    `${data.data.epoch}:${data.data.revision}`,
+    context ? null : id,
+    investigationVersion(data),
     (signal) =>
       request<Item>(
         `item?id=${encodeURIComponent(id)}`,
@@ -76,12 +93,17 @@ function ItemDetail({
       ),
   );
   const item = detail.data || cached;
+  const snapshot = history ?? detail.data?.neighborhood ?? empty;
+  const items = useMemo(
+    () => new Map(snapshot.items.map((i) => [i.id, i])),
+    [snapshot.items],
+  );
   const keys = useMemo(() => {
     const index = new Map<string, string | null>();
-    for (const work of data.data.snapshot.items)
+    for (const work of snapshot.items)
       index.set(work.key, index.has(work.key) ? null : work.id);
     return index;
-  }, [data.data.snapshot.items]);
+  }, [snapshot.items]);
   const reference = (key: string) => {
     const target = keys.get(key);
     if (!target) return;
@@ -96,11 +118,11 @@ function ItemDetail({
     );
   };
   const isFavorite = data.settings.preferences.favorites.includes(id);
-  const edges = data.data.snapshot.edges.filter(
+  const edges = snapshot.edges.filter(
     (edge) => edge.from === id || edge.to === id,
   );
   const discussion = comments(item?.raw);
-  const runs = checks(item?.raw);
+  const runs = item?.checks ?? [];
   const isPr = item?.kind === "PullRequest";
   const tabs = [
     "Overview",
@@ -114,114 +136,134 @@ function ItemDetail({
     Relationships: edges.length,
   };
   const tabId = useId();
-  const [selected, setSelected] = useState(
-    dependencyParams ? "Relationships" : "Overview",
-  );
+  const selected =
+    currentParams().get("detailTab") ||
+    (dependencyParams ? "Relationships" : "Overview");
+  const setSelected = (detailTab: string) => patchRoute({ detailTab });
   const active = tabs.includes(selected) ? selected : "Overview";
   const focusTab = (name: string) => {
     setSelected(name);
     document.getElementById(`${tabId}-${name}`)?.focus();
   };
-  const content = (
-    <>
-      <div className="detail-header work-detail-header">
-        <span className="detail-key" title={item?.key}>
-          {item?.key || "Unavailable item"}
-        </span>
-        <div
-          className="detail-actions"
-          role="group"
-          aria-label="Detail actions"
-        >
-          {item && (
-            <>
-              {!context && (
-                <button
-                  className="icon-button"
-                  aria-label="Refresh this item"
-                  title="Refresh this item"
-                  disabled={sending || data.refresh.syncing}
-                  onClick={refresh}
-                >
-                  <RefreshCw size={16} />
-                </button>
-              )}
-              <a
-                className="icon-button"
-                aria-label={`Open in ${item.source}`}
-                title={`Open in ${item.source}`}
-                href={safeUrl(item.url)}
-                target="_blank"
-                rel="noreferrer"
-              >
-                <ArrowUpRight size={16} />
-              </a>
-              <button
-                className={`icon-button ${isFavorite ? "is-favorite" : ""}`}
-                aria-label={isFavorite ? "Unfavorite" : "Favorite"}
-                title={isFavorite ? "Unfavorite" : "Favorite"}
-                aria-pressed={isFavorite}
-                onClick={() => favorite(id)}
-              >
-                <Star size={16} fill={isFavorite ? "currentColor" : "none"} />
-              </button>
-            </>
-          )}
-          {!fullPage && item && (
+  const keyLabel = (
+    <span className="detail-key" title={item?.key}>
+      {item?.key || "Unavailable item"}
+    </span>
+  );
+  const actions = (
+    <div className="detail-actions" role="group" aria-label="Detail actions">
+      {item && (
+        <>
+          {!context && (
             <button
               className="icon-button"
-              aria-label="Open full page"
-              title="Open full page"
-              onClick={() => openFull(id)}
+              aria-label="Refresh this item"
+              title={
+                data.settings.demo_mode
+                  ? "Live refresh is disabled in demo mode"
+                  : "Refresh this item"
+              }
+              disabled={
+                sending || data.refresh.syncing || data.settings.demo_mode
+              }
+              onClick={refresh}
             >
-              <Maximize2 size={16} />
+              <RefreshCw size={16} />
             </button>
           )}
-          <button
+          <a
             className="icon-button"
-            aria-label={fullPage ? backLabel : "Close"}
-            title={fullPage ? backLabel : "Close"}
-            onClick={close}
+            aria-label={`Open in ${item.source}`}
+            title={`Open in ${item.source}`}
+            href={safeUrl(item.url)}
+            target="_blank"
+            rel="noreferrer"
           >
-            {fullPage ? <ArrowLeft size={16} /> : <X size={18} />}
+            <ArrowUpRight size={16} />
+          </a>
+          <button
+            className={`icon-button ${isFavorite ? "is-favorite" : ""}`}
+            aria-label={isFavorite ? "Unfavorite" : "Favorite"}
+            title={isFavorite ? "Unfavorite" : "Favorite"}
+            aria-pressed={isFavorite}
+            onClick={() => favorite(id)}
+          >
+            <Star size={16} fill={isFavorite ? "currentColor" : "none"} />
           </button>
-        </div>
-      </div>
+        </>
+      )}
+      {!fullPage && item && (
+        <button
+          className="icon-button"
+          aria-label="Open full page"
+          title="Open full page"
+          onClick={() => openFull(id)}
+        >
+          <Maximize2 size={16} />
+        </button>
+      )}
+    </div>
+  );
+  const content = (
+    <>
       {!item ? (
         <div className="detail-body">
+          {fullPage && (
+            <button className="entity-back" onClick={close}>
+              <ArrowLeft size={14} />
+              {backLabel}
+            </button>
+          )}
           {context && <p className="coverage">{context}</p>}
-          <p>This item is outside the current cache or included scopes.</p>
+          <ResourceStatus resource={detail} label="source details" />
+          {!detail.loading && !detail.error && (
+            <p role="status">
+              This item is outside the current cache or included scopes.
+            </p>
+          )}
         </div>
       ) : (
         <div className="detail-body">
           {context && <p className="coverage">{context}</p>}
-          <div className="eyebrow">
-            {item.source} /{" "}
-            {item.source === "GitHub" ? (
-              <button
-                className="scope-link"
-                onClick={() => openRepo(item.scope)}
-              >
-                {item.scope}
-              </button>
-            ) : (
-              <ObjectLink kind="repo" href={scopeHref(item.source, item.scope)}>
-                {item.scope}
-              </ObjectLink>
-            )}
-          </div>
-          <h2 className="item-title">{item.title}</h2>
+          <EntityHeader
+            icon={isPr ? GitPullRequest : Ticket}
+            kind={isPr ? "Pull request" : "Ticket"}
+            title={item.title}
+            back={fullPage ? { label: backLabel, run: close } : undefined}
+            actions={fullPage ? actions : undefined}
+            trail={
+              <>
+                {item.source} /
+                {item.source === "GitHub" ? (
+                  <button
+                    className="scope-link"
+                    onClick={() => openRepo(item.scope)}
+                  >
+                    {item.scope}
+                  </button>
+                ) : (
+                  <ObjectLink
+                    kind="repo"
+                    href={scopeHref(item.source, item.scope)}
+                  >
+                    {item.scope}
+                  </ObjectLink>
+                )}
+                {fullPage && keyLabel}
+              </>
+            }
+          />
           <div className="item-statuses">
             <StatusChip
               domain="workflow"
               stage={item.stage}
               value={item.source_status}
             />
-            {runs.length && item.ci ? (
+            {item.ci ? (
               <button
                 className="inspect-checks"
                 onClick={() => focusTab("Checks")}
-                aria-label={`View checks: ${item.ci}`}
+                aria-label={`View checks: ${ciLabel(item.ci)}`}
               >
                 <StatusChip domain="ci" value={item.ci} />
               </button>
@@ -230,6 +272,7 @@ function ItemDetail({
             )}
             <StatusChip domain="merge" value={item.merge_status} />
           </div>
+          <ResourceStatus resource={jobs} label="item refresh status" />
           {!context && (refreshError || job?.error) && (
             <p role="alert" className="error">
               {refreshError || job?.error}
@@ -243,49 +286,25 @@ function ItemDetail({
                 : ""}
             </p>
           )}
-          {detail.loading && (
-            <p>
-              <Spinner /> Loading source details…
-            </p>
-          )}
-          {detail.error && (
-            <LoadError error={detail.error} retry={detail.retry} />
-          )}
+          <ResourceStatus resource={detail} label="source details" />
           <div className="item-tab-content">
-            <div
-              className="item-tabs view-tabs"
-              role="tablist"
-              aria-label="Item details"
-            >
-              {tabs.map((name, index) => (
-                <button
-                  key={name}
-                  id={`${tabId}-${name}`}
-                  role="tab"
-                  aria-selected={active === name}
-                  aria-controls={`${tabId}-panel-${name}`}
-                  tabIndex={active === name ? 0 : -1}
-                  onClick={() => setSelected(name)}
-                  onKeyDown={(event) => {
-                    const next = {
-                      ArrowRight: (index + 1) % tabs.length,
-                      ArrowLeft: (index + tabs.length - 1) % tabs.length,
-                      Home: 0,
-                      End: tabs.length - 1,
-                    }[event.key];
-                    if (next !== undefined) {
-                      event.preventDefault();
-                      focusTab(tabs[next]);
-                    }
-                  }}
-                >
+            <ViewTabs
+              className="item-tabs"
+              label="Item details"
+              id={tabId}
+              panel={(name) => `${tabId}-panel-${name}`}
+              options={tabs}
+              view={active}
+              change={setSelected}
+              render={(name) => (
+                <>
                   {name}
                   {counts[name] !== undefined && (
                     <span className="tab-count">{counts[name]}</span>
                   )}
-                </button>
-              ))}
-            </div>
+                </>
+              )}
+            />
             {tabs
               .filter((name) => name !== active)
               .map((name) => (
@@ -306,35 +325,54 @@ function ItemDetail({
             >
               {active === "Overview" && (
                 <>
-                  <div className={isPr ? "pr-detail-layout" : "item-overview"}>
-                    {!isPr && (
-                      <dl className="properties item-metadata">
-                        <dt>People</dt>
-                        <dd>
-                          {item.people.length
-                            ? item.people.map((person) => (
-                                <span className="person" key={person}>
-                                  <Avatar name={person} />
-                                  <ObjectLink
-                                    kind="person"
-                                    href={developerHref(person)}
-                                  >
-                                    {person}
-                                  </ObjectLink>
-                                </span>
-                              ))
-                            : "Unassigned"}
-                        </dd>
-                        <dt>Updated</dt>
-                        <dd>
-                          {item.updated_at
-                            ? new Date(item.updated_at).toLocaleString()
-                            : "Unknown"}
-                        </dd>
-                      </dl>
-                    )}
-                    <section className="item-description">
-                      <h3>Description</h3>
+                  <Split
+                    aside={
+                      isPr ? (
+                        <PrSidebar
+                          item={item}
+                          context={context ? currentParams() : undefined}
+                        />
+                      ) : (
+                        <Section title="Ticket details" icon={Users}>
+                          <dl className="properties item-metadata">
+                            <dt>People</dt>
+                            <dd>
+                              {item.people.length
+                                ? item.people.map((person) => (
+                                    <span className="person" key={person}>
+                                      <Avatar name={person} />
+                                      <Account
+                                        id={person}
+                                        profiles={
+                                          item.account_profiles?.[person]
+                                        }
+                                        context={
+                                          context ? currentParams() : undefined
+                                        }
+                                      />
+                                    </span>
+                                  ))
+                                : "Unassigned"}
+                            </dd>
+                            <dt>Updated</dt>
+                            <dd>
+                              {item.updated_at
+                                ? new Date(item.updated_at).toLocaleString()
+                                : "Unknown"}
+                            </dd>
+                          </dl>
+                        </Section>
+                      )
+                    }
+                  >
+                    <WorkSummary
+                      item={item}
+                      items={items}
+                      edges={edges}
+                      follow={select}
+                      relationships={() => focusTab("Relationships")}
+                    />
+                    <Section title="Description" icon={FileText}>
                       <Suspense
                         fallback={<p className="muted">Loading description…</p>}
                       >
@@ -342,18 +380,17 @@ function ItemDetail({
                           {item.description || "No description provided."}
                         </RichText>
                       </Suspense>
-                    </section>
-                    {isPr && <PrSidebar item={item} />}
-                  </div>
-                  {item.raw != null && (
-                    <details className="raw-record">
-                      <summary>Inspect source record</summary>
-                      <pre>{JSON.stringify(item.raw, null, 2)}</pre>
-                    </details>
-                  )}
+                    </Section>
+                    {item.raw != null && (
+                      <details className="raw-record">
+                        <summary>Inspect source record</summary>
+                        <pre>{JSON.stringify(item.raw, null, 2)}</pre>
+                      </details>
+                    )}
+                  </Split>
                 </>
               )}
-              {active === "Checks" && <CheckRuns runs={runs} />}
+              {active === "Checks" && <CheckRuns item={item} />}
               {active === "Comments" &&
                 discussion.map((comment, index) => (
                   <article className="comment" key={index}>
@@ -375,6 +412,7 @@ function ItemDetail({
                     id={id}
                     data={data}
                     historical={!!context}
+                    initial={snapshot}
                     fullPage={fullPage}
                     params={dependencyParams}
                     open={select}
@@ -390,13 +428,8 @@ function ItemDetail({
   return fullPage ? (
     <section className="detail-page">{content}</section>
   ) : (
-    <Modal
-      title={item?.title || "Item unavailable"}
-      onClose={close}
-      className="detail-drawer"
-      showClose={false}
-    >
+    <Inspector title={keyLabel} actions={actions} close={close} details>
       {content}
-    </Modal>
+    </Inspector>
   );
 }

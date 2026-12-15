@@ -1,17 +1,21 @@
-import { useState } from "react";
-import Table from "../Table";
+import { DataTable, useColumns } from "../components/collection/DataTable";
+import { Clock3, Inbox as InboxIcon, OctagonAlert } from "lucide-react";
+import { Pagination, pageNumber } from "../components/collection/Pagination";
+import ViewTabs from "../components/collection/ViewTabs";
+import { workTarget } from "../components/collection/Record";
+import { SaveViewButton } from "../components/primitives/Buttons";
+import { updateRoute, patchRoute } from "../navigation";
 import CollectionToolbar, {
   facetToken,
-  normalizedToken,
-} from "../CollectionToolbar";
-import { queryTokens } from "./SearchFilter";
+} from "../components/collection/CollectionToolbar";
 import { request } from "../api";
 import { useResource } from "../useResource";
-import { LoadError, Spinner } from "../ui";
-import { StatusChip } from "../StatusChip";
+import { ResourceStatus } from "../components/primitives/ResourceStatus";
+import { StatusChip } from "../components/domain/StatusChip";
 import { stageName, type AppState } from "../types";
 
 type Entry = {
+  item: import("../types").Item;
   id: string;
   review: string | null;
   attention: string[];
@@ -30,94 +34,64 @@ const reasonName = (s: string) =>
 export default function Inbox({
   data,
   developer,
+  changeDeveloper,
   select,
-  attention,
-  setQueue,
+  params,
+  navigate,
+  saveView,
+  favorite,
 }: {
   data: AppState;
   developer: string | null;
+  changeDeveloper: (name: string | null) => void;
   select: (id: string) => void;
-  attention: boolean;
-  setQueue: (a: boolean) => void;
+  params: URLSearchParams;
+  navigate: (s: string) => void;
+  saveView: () => void;
+  favorite: (id: string) => void;
 }) {
-  const [query, setQuery] = useState("");
-  const [group, setGroup] = useState("None");
-  const [sort, setSort] = useState("Priority");
-  const path =
-    "inbox" + (developer ? "?" + new URLSearchParams({ developer }) : "");
+  const attention = params.get("queue") === "attention";
+  const query = params.get("q") || "",
+    group = params.get("group") || "None",
+    sort = params.get("sort") || "Priority";
+  const change = (patch: Record<string, string>) =>
+    navigate(updateRoute("/inbox", params, { page: "", ...patch }));
+  const setQuery = (q: string) => patchRoute({ q, page: "" }, true);
+  const search = new URLSearchParams({
+    q: query,
+    sort,
+    queue: attention ? "attention" : "review",
+    desc: params.get("desc") === "1" ? "1" : "0",
+    page: String(pageNumber(params.get("page"))),
+  });
+  if (developer) search.set("developer", developer);
+  const path = `inbox?${search}`;
   const resource = useResource(
     path,
     `${data.data.epoch}:${data.data.revision}`,
-    (signal) => request<Entry[]>(path, undefined, "GET", signal),
+    (signal) =>
+      request<{
+        rows: Entry[];
+        total: number;
+        counts: number[];
+        facets: Record<string, string[]>;
+      }>(path, undefined, "GET", signal),
+    query ? 120 : 0,
   );
-  const entries = resource.data || [];
-  const items = new Map(data.data.snapshot.items.map((i) => [i.id, i]));
-  const rows = entries.flatMap((e) => {
-    const item = items.get(e.id);
-    const reasons = attention ? e.attention : e.review ? [e.review] : [];
-    return item && reasons.length
-      ? [
-          {
-            e,
-            item,
-            reasons,
-            fields: {
-              source: [item.source],
-              scope: [item.scope],
-              stage: [stageName(item.stage)],
-              kind: [item.kind === "Ticket" ? "Ticket" : "PR"],
-              reason: reasons.map(reasonName),
-            },
-          },
-        ]
-      : [];
-  });
-  const facets: Record<string, string[]> = {};
-  for (const row of rows)
-    for (const [k, vs] of Object.entries(row.fields)) {
-      const values = (facets[k] ??= []);
-      for (const v of vs) if (!values.includes(v)) values.push(v);
-    }
-  const tokens = queryTokens(query).map(normalizedToken);
-  const terms = tokens.filter(
-    (t) => !Object.keys(facets).some((k) => t.startsWith(k + ":")),
-  );
-  const visible = rows
-    .filter(
-      ({ item, reasons, fields }) =>
-        terms.every((t) =>
-          [item.title, item.key, ...reasons]
-            .join(" ")
-            .toLowerCase()
-            .includes(t),
-        ) &&
-        Object.entries(fields).every(([k, vs]) => {
-          const values = tokens
-            .filter((t) => t.startsWith(k + ":"))
-            .map((t) => t.slice(k.length + 1));
-          return (
-            !values.length || vs.some((v) => values.includes(v.toLowerCase()))
-          );
-        }),
-    )
-    .sort((a, b) => {
-      if (sort === "Priority") {
-        const priority = attention
-          ? (b.e.blocked_days ?? -1) - (a.e.blocked_days ?? -1)
-          : Number(b.e.requested) - Number(a.e.requested);
-        if (priority) return priority;
-        if (!attention && a.e.wait_since !== b.e.wait_since)
-          return (a.e.wait_since || "9999").localeCompare(
-            b.e.wait_since || "9999",
-          );
-      }
-      return sort === "Title"
-        ? a.item.title.localeCompare(b.item.title)
-        : a.item.updated_at.localeCompare(b.item.updated_at) ||
-            a.item.key.localeCompare(b.item.key);
-    });
-  const groups = new Map<string, typeof visible>();
-  for (const r of visible) {
+  const {
+    rows = [],
+    facets = {},
+    counts = [0, 0],
+    total = 0,
+  } = resource.data ?? {};
+  const visible = rows.map((e) => ({
+    e,
+    item: e.item,
+    reasons: attention ? e.attention : [e.review!],
+  }));
+  const queueCount = counts[Number(attention)];
+  type Row = (typeof visible)[number];
+  const bucket = (r: Row) => {
     const label =
       group === "Scope"
         ? r.item.scope
@@ -126,45 +100,118 @@ export default function Inbox({
           : group === "Reason"
             ? reasonName(r.reasons[0])
             : "All";
-    if (!groups.has(label)) groups.set(label, []);
-    groups.get(label)!.push(r);
-  }
+    return label;
+  };
+  const columns = useColumns<Row>("inbox", [
+    {
+      id: "Title",
+      label: "Work item",
+      sortable: true,
+      cell: ({ item }) => (
+        <>
+          <button className="table-title" title={item.title}>
+            <small>{item.key}</small>
+            <span>{item.title}</span>
+          </button>
+        </>
+      ),
+    },
+    {
+      id: "Priority",
+      label: "Reason",
+      sortable: true,
+      cell: ({ reasons, e }) => (
+        <>
+          {reasons.map((reason) => (
+            <div
+              key={reason}
+              className={`inbox-reason${reasonName(reason) === "Blocked" ? " amber" : ""}`}
+            >
+              {reason}
+            </div>
+          ))}
+          {!attention && e.wait_since && (
+            <small className="inbox-wait" title={e.wait_since}>
+              <Clock3 size={13} />
+              Waiting{" "}
+              {Math.max(
+                0,
+                Math.floor((Date.now() - Date.parse(e.wait_since)) / 3600000),
+              )}
+              h
+            </small>
+          )}
+        </>
+      ),
+    },
+    {
+      id: "status",
+      label: "Status",
+      sortable: false,
+      cell: ({ item }) => (
+        <>
+          <StatusChip
+            domain="workflow"
+            stage={item.stage}
+            value={item.source_status}
+            compact
+          />
+        </>
+      ),
+    },
+    {
+      id: "Oldest update",
+      label: "Last updated",
+      sortable: true,
+      cell: ({ item }) =>
+        Number.isFinite(Date.parse(item.updated_at))
+          ? new Date(item.updated_at).toLocaleDateString()
+          : "Unknown",
+    },
+  ]);
+  const page = Math.min(
+    pageNumber(params.get("page")),
+    Math.max(0, Math.ceil(total / 50) - 1),
+  );
+  const queues = ["Ready for review", "Needs attention"];
   return (
     <section className="inbox-page">
       <header className="page-heading">
         <div>
           <h1>Inbox</h1>
-          <p>
-            {developer || "All developers"} · Review requests and work that
-            needs a follow-up.
-          </p>
+          <p>Review requests and work that needs a follow-up.</p>
         </div>
+        <SaveViewButton save={saveView} />
       </header>
       <CollectionToolbar
+        developer={{
+          value: developer,
+          names: data.settings.config.users.map((u) => u.name),
+          change: changeDeveloper,
+        }}
+        display={columns.menu}
         leading={
-          <div className="view-tabs" role="group" aria-label="Inbox queue">
-            {["Ready for review", "Needs attention"].map((name, i) => (
-              <button
-                key={name}
-                className={attention === !!i ? "selected" : ""}
-                aria-pressed={attention === !!i}
-                onClick={() => {
-                  setQueue(!!i);
-                  setQuery("");
-                }}
-              >
-                {name}
-                {resource.data && (
-                  <span className="tab-count">
-                    {
-                      entries.filter((e) => (i ? e.attention.length : e.review))
-                        .length
-                    }
-                  </span>
+          <ViewTabs
+            label="Inbox queue"
+            options={queues}
+            view={queues[Number(attention)]}
+            change={(name) =>
+              change({ queue: name === queues[1] ? "attention" : "" })
+            }
+            render={(name) => (
+              <>
+                {name === queues[0] ? (
+                  <InboxIcon size={15} />
+                ) : (
+                  <OctagonAlert size={15} />
                 )}
-              </button>
-            ))}
-          </div>
+                {name}
+                <span className="tab-count">
+                  {counts[Number(name === queues[1])]}
+                </span>
+              </>
+            )}
+          />
         }
         search={{
           label: "Search inbox",
@@ -181,110 +228,59 @@ export default function Inbox({
         group={{
           label: "Inbox grouping",
           value: group,
-          change: setGroup,
+          change: (group) => change({ group }),
           options: options(["None", "Scope", "Stage", "Reason"]),
         }}
         sort={{
           label: "Inbox ordering",
           value: sort,
-          change: setSort,
+          change: (sort) => change({ sort, desc: "" }),
           options: options(["Priority", "Oldest update", "Title"]),
         }}
       />
-      {resource.error ? (
-        <LoadError error={resource.error} retry={resource.retry} />
-      ) : resource.loading && !resource.data ? (
-        <p>
-          <Spinner /> Loading inbox…
-        </p>
-      ) : !visible.length ? (
+      <ResourceStatus resource={resource} label="inbox" />
+      {!resource.data ? null : !visible.length ? (
         <div className="inbox-empty" role="status">
-          {rows.length
+          {queueCount
             ? "No items match these filters."
             : attention
               ? "No items need attention."
               : "No items are waiting for review."}
-          {rows.length > 0 && (
+          {queueCount > 0 && (
             <button className="button" onClick={() => setQuery("")}>
               Clear filters
             </button>
           )}
         </div>
       ) : (
-        <div>
-          <Table
-            className="work-table inbox-table"
-            aria-label="Inbox items"
-            controls={false}
-          >
-            <thead>
-              <tr>
-                <th>Work item</th>
-                <th>Reason</th>
-                <th>Status</th>
-                <th>Last updated</th>
-              </tr>
-            </thead>
-            {Array.from(groups, ([name, members]) => (
-              <tbody key={name}>
-                {group !== "None" && (
-                  <tr>
-                    <th colSpan={4} scope="rowgroup">
-                      {name}
-                    </th>
-                  </tr>
-                )}
-                {members.map(({ item, reasons, e }) => (
-                  <tr key={item.id}>
-                    <td>
-                      <button
-                        className="table-title"
-                        onClick={() => select(item.id)}
-                      >
-                        <small>{item.key}</small>
-                        <span>{item.title}</span>
-                      </button>
-                    </td>
-                    <td>
-                      {reasons.map((reason) => (
-                        <div key={reason}>{reason}</div>
-                      ))}
-                      {!attention && e.wait_since && (
-                        <small title={e.wait_since}>
-                          Waiting{" "}
-                          {Math.max(
-                            0,
-                            Math.floor(
-                              (Date.now() - Date.parse(e.wait_since)) / 3600000,
-                            ),
-                          )}
-                          h
-                        </small>
-                      )}
-                    </td>
-                    <td>
-                      <StatusChip
-                        domain="workflow"
-                        stage={item.stage}
-                        value={item.source_status}
-                        compact
-                      />
-                    </td>
-                    <td>
-                      <span className="inbox-date-label" aria-hidden="true">
-                        Updated{" "}
-                      </span>
-                      {Number.isFinite(Date.parse(item.updated_at))
-                        ? new Date(item.updated_at).toLocaleDateString()
-                        : "Unknown"}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            ))}
-          </Table>
-        </div>
+        <DataTable
+          label="Inbox items"
+          className="work-table inbox-table"
+          rows={visible}
+          columns={columns}
+          group={group === "None" ? undefined : bucket}
+          sort={{
+            key: sort,
+            desc: params.get("desc") === "1",
+            change: (sort, desc) => change({ sort, desc: desc ? "1" : "" }),
+          }}
+          record={({ item }) =>
+            workTarget(
+              item,
+              select,
+              favorite,
+              data.settings.preferences.favorites.includes(item.id),
+            )
+          }
+        />
       )}
+      <Pagination
+        page={page}
+        total={total}
+        label="inbox"
+        unit="items"
+        change={(p) => change({ page: String(p) })}
+      />
     </section>
   );
 }

@@ -1,3 +1,5 @@
+pub use crate::checks::{Check, CheckSource, Checks, Ci, CiSummary};
+pub use crate::records::Records;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -39,7 +41,7 @@ pub enum Kind {
     PullRequest,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Source {
     GitHub,
     Jira,
@@ -74,7 +76,7 @@ impl Stage {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub id: String,
     pub key: String,
@@ -88,9 +90,29 @@ pub struct Item {
     pub people: Vec<String>,
     pub description: String,
     pub updated_at: String,
-    pub ci: Option<String>,
-    pub merge_status: Option<String>,
+    pub checks: Option<Checks>,
+    #[serde(deserialize_with = "read_item_raw")]
     pub raw: serde_json::Value,
+}
+
+// Old observations had no reliable binding between provider arrays and head.
+// Never expose them as evidence, including via the detail API's raw fields.
+fn read_item_raw<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<serde_json::Value, D::Error> {
+    let mut raw = serde_json::Value::deserialize(deserializer)?;
+    if let Some(fields) = raw.as_object_mut() {
+        for key in [
+            "statusCheckRollup",
+            "statusContexts",
+            "mergeStateStatus",
+            "githubPendingstatusCheckRollup",
+            "githubPendingstatusContexts",
+        ] {
+            fields.remove(key);
+        }
+    }
+    Ok(raw)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -100,7 +122,7 @@ pub enum Relation {
     DependsOn,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Edge {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub condition: Option<String>,
@@ -130,7 +152,7 @@ impl<'a> DependencyCondition<'a> {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Dependency {
     pub ecosystem: String,
     pub name: String,
@@ -139,7 +161,7 @@ pub struct Dependency {
     pub evidence: String,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Release {
     pub tag: String,
     pub url: String,
@@ -151,21 +173,21 @@ pub struct Release {
 }
 
 /// A ref resolved for one delivery run, independently of inventory coverage.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct ResolvedCommit {
     pub sha: String,
     /// Missing tree metadata prevents inventory reads, not commit comparisons.
     pub tree_sha: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Inventory {
     pub commit: String,
     pub dependencies: Vec<Dependency>,
     pub packages: Vec<Package>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Package {
     pub ecosystem: String,
     pub name: String,
@@ -173,7 +195,7 @@ pub struct Package {
     pub evidence: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Advisory {
     pub id: String,
     pub package: String,
@@ -185,7 +207,7 @@ pub struct Advisory {
     pub url: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Deployment {
     #[serde(default)]
     pub observed_success: bool,
@@ -206,10 +228,10 @@ pub struct Deployment {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Repository {
     pub name: String,
-    pub releases: Evidence<Vec<Release>>,
+    pub releases: Evidence<Records<Release>>,
     pub upcoming: Evidence<Option<Release>>,
-    pub advisories: Evidence<Vec<Advisory>>,
-    pub deployments: Evidence<Vec<Deployment>>,
+    pub advisories: Evidence<Records<Advisory>>,
+    pub deployments: Evidence<Records<Deployment>>,
     pub notes: Vec<String>,
 }
 
@@ -220,6 +242,15 @@ pub enum ComponentOutcome<T> {
     NotRequested,
     Fresh(T),
     Failed(String),
+}
+
+impl<T> ComponentOutcome<T> {
+    fn error(&self) -> Option<&str> {
+        match self {
+            Self::Failed(message) => Some(message),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -256,7 +287,7 @@ impl EvidenceState {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Evidence<T> {
     pub value: T,
     pub status: EvidenceState,
@@ -300,54 +331,125 @@ pub struct RepositoryObservation {
     pub merge_deployments: bool,
     pub merge_advisories: bool,
     pub releases: ComponentOutcome<Vec<ReleaseObservation>>,
+    /// Enrich one discovered tag without observing the release list.
+    pub release_detail: Option<ReleaseObservation>,
     pub upcoming: ComponentOutcome<Option<ReleaseObservation>>,
     pub advisories: ComponentOutcome<Vec<Advisory>>,
     pub deployments: ComponentOutcome<Vec<Deployment>>,
     pub notes: Vec<String>,
 }
 
-impl Repository {
-    /// Typed failure summary for refresh job UX; never inferred from coverage notes.
-    pub fn errors(&self) -> Vec<String> {
-        let mut errors = Vec::new();
-        for (name, error) in [
-            ("releases", self.releases.status.error()),
-            ("upcoming", self.upcoming.status.error()),
-            ("advisories", self.advisories.status.error()),
-            ("deployments", self.deployments.status.error()),
-        ] {
-            if let Some(error) = error {
-                errors.push(format!("{name}: {error}"));
-            }
+fn delivery_errors<'a>(
+    components: [(&str, Option<&str>); 4],
+    releases: impl Iterator<Item = (&'a str, [Option<&'a str>; 3])>,
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    for (name, error) in components {
+        if let Some(error) = error {
+            errors.push(format!("{name}: {error}"));
         }
-        for release in self
-            .releases
-            .value
-            .iter()
-            .chain(self.upcoming.value.as_ref())
-        {
-            if let Some(error) = release.resolved_commit.status.error() {
-                errors.push(format!("{} commit resolution: {error}", release.tag));
-            }
-            if let Some(error) = release.inventory.status.error() {
-                errors.push(format!("{} inventory: {error}", release.tag));
-            }
-            if let Some(error) = release.pull_requests.status.error() {
-                errors.push(format!("{} included work: {error}", release.tag));
-            }
-        }
-        errors
     }
+    for (tag, outcomes) in releases {
+        for (name, error) in ["commit resolution", "inventory", "included work"]
+            .into_iter()
+            .zip(outcomes)
+        {
+            if let Some(error) = error {
+                errors.push(format!("{tag} {name}: {error}"));
+            }
+        }
+    }
+    errors
+}
+
+impl RepositoryObservation {
+    /// Only errors from this read affect its job, independently of cached failures.
+    pub fn errors(&self) -> Vec<String> {
+        let releases = match &self.releases {
+            ComponentOutcome::Fresh(rows) => rows.as_slice(),
+            _ => &[],
+        };
+        let upcoming = match &self.upcoming {
+            ComponentOutcome::Fresh(row) => row.as_ref(),
+            _ => None,
+        };
+        delivery_errors(
+            [
+                ("releases", self.releases.error()),
+                ("upcoming", self.upcoming.error()),
+                ("advisories", self.advisories.error()),
+                ("deployments", self.deployments.error()),
+            ],
+            releases
+                .iter()
+                .chain(&self.release_detail)
+                .chain(upcoming)
+                .map(|r| {
+                    (
+                        r.tag.as_str(),
+                        [
+                            r.resolved_commit.error(),
+                            r.inventory.error(),
+                            r.pull_requests.error(),
+                        ],
+                    )
+                }),
+        )
+    }
+}
+
+impl Repository {
+    pub fn errors(&self) -> Vec<String> {
+        delivery_errors(
+            [
+                ("releases", self.releases.status.error()),
+                ("upcoming", self.upcoming.status.error()),
+                ("advisories", self.advisories.status.error()),
+                ("deployments", self.deployments.status.error()),
+            ],
+            self.releases
+                .value
+                .iter()
+                .chain(&self.upcoming.value)
+                .map(|r| {
+                    (
+                        r.tag.as_str(),
+                        [
+                            r.resolved_commit.status.error(),
+                            r.inventory.status.error(),
+                            r.pull_requests.status.error(),
+                        ],
+                    )
+                }),
+        )
+    }
+}
+
+/// A failed work-list read affects coverage for this source and scope only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopeFailure {
+    pub source: Source,
+    pub scope: String,
+    pub message: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Snapshot {
     /// Last cache refresh completion, not the timestamp of a historical observation.
     pub synced_at: String,
-    pub items: Vec<Item>,
-    pub edges: Vec<Edge>,
-    pub repositories: Vec<Repository>,
-    pub errors: Vec<String>,
+    pub items: Records<Item>,
+    pub edges: Records<Edge>,
+    pub repositories: Records<Repository>,
+    pub errors: Vec<ScopeFailure>,
+}
+
+impl Snapshot {
+    pub fn failed_scopes(&self) -> std::collections::HashSet<(Source, &str)> {
+        self.errors
+            .iter()
+            .map(|e| (e.source, e.scope.as_str()))
+            .collect()
+    }
 }
 
 /// A committed manual scope-run observation, separate from the mutable cache.
@@ -393,7 +495,22 @@ pub enum Sort {
     #[default]
     Updated,
     Title,
+    TitleDescending,
     OldestUpdate,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedView {
+    pub path: String,
+    pub params: BTreeMap<String, String>,
+    pub filter: Option<Filter>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColumnLayout {
+    pub order: Vec<String>,
+    pub hidden: BTreeSet<String>,
+    pub widths: BTreeMap<String, u16>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -401,7 +518,8 @@ pub enum Sort {
 pub struct Preferences {
     pub favorites: BTreeSet<String>,
     pub filter: Filter,
-    pub views: BTreeMap<String, Filter>,
+    pub views: BTreeMap<String, SavedView>,
+    pub columns: BTreeMap<String, ColumnLayout>,
     pub default_view: Option<String>,
 }
 
@@ -434,6 +552,11 @@ impl Config {
             );
         }
         for user in &self.users {
+            anyhow::ensure!(
+                user.name != crate::identity::UNMAPPED,
+                "Developer name '{}' is reserved for unmapped work",
+                user.name
+            );
             anyhow::ensure!(
                 !user.name.trim().is_empty() && names.insert(&user.name),
                 "Developer names must be nonempty and unique"

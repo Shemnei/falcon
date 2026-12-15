@@ -4,7 +4,7 @@ test("review timing and diff size drill down to seeded review evidence", async (
   page,
 }) => {
   await page.goto(
-    "/#/metrics?tab=Pull%20requests&start=2026-10-18&end=2026-11-17",
+    "/#/metrics?tab=Pull%20requests&start=2026-10-18&end=2026-11-17&developer=",
   );
   await expect(
     page.getByRole("heading", { name: "Review activity" }),
@@ -38,15 +38,32 @@ test("review timing and diff size drill down to seeded review evidence", async (
     section.getByRole("columnheader", { name: "Added" }),
   ).toBeVisible();
   await section.locator("tbody button").first().click();
-  await expect(page.getByRole("dialog")).toBeVisible();
+  await expect(
+    page.getByRole("complementary", { name: "Inspector" }),
+  ).toBeVisible();
   await page.keyboard.press("Escape");
-  await page.getByRole("tab", { name: "Developer", exact: true }).click();
-  const activity = page
-    .locator("section.chart-panel")
-    .filter({
-      has: page.getByRole("heading", { name: "Authoring and reviews" }),
-    });
+  await page.getByRole("tab", { name: "Developers", exact: true }).click();
+  const activity = page.locator("section.chart-panel").filter({
+    has: page.getByRole("heading", { name: "Authoring and reviews" }),
+  });
   await expect(activity.locator("tbody tr")).toHaveCount(1);
   await expect(activity.locator("tbody tr")).toContainText("Alex Morgan");
   await expect(activity.locator("tbody tr")).toContainText(rate);
+  await activity.getByRole("button", { name: "Alex Morgan" }).click();
+  await page.getByRole("button", { name: /submitted reviews/ }).click();
+  await expect(section.locator(".eyebrow")).toHaveText("Alex Morgan");
+  await expect(section.locator("tbody tr td:nth-child(2)").first()).toHaveText(
+    "demo-alex",
+  );
+  await page.setViewportSize({ width: 390, height: 844 });
+  await section.getByRole("button", { name: /Review duration/ }).click();
+  await expect(
+    section.getByRole("heading", { name: "Review duration" }),
+  ).toBeInViewport();
+  await expect(
+    page.getByRole("tab", { name: "Reviews", exact: true }),
+  ).toBeInViewport();
+  await expect(
+    page.getByRole("button", { name: "Metrics date range" }),
+  ).toBeInViewport();
 });

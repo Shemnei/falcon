@@ -2,7 +2,7 @@ export type View = "Kanban" | "List" | "Graph";
 export type Stage = "Backlog" | "Ready" | "InProgress" | "Review" | "Done";
 export type Provider = "GitHub" | "Jira" | "Linear";
 export type Group = "Stage" | "Developer" | "Scope" | "Readiness";
-export type Sort = "Updated" | "Title" | "OldestUpdate";
+export type Sort = "Updated" | "Title" | "TitleDescending" | "OldestUpdate";
 export interface Filter {
   text: string;
   developer: string | null;
@@ -32,17 +32,47 @@ export interface Config {
   } | null;
   linear: { teams: string[]; token_env: string } | null;
 }
+export interface SavedView {
+  path: string;
+  params: Record<string, string>;
+  filter: Filter | null;
+}
+export interface ColumnLayout {
+  order: string[];
+  hidden: string[];
+  widths: Record<string, number>;
+}
 export interface Preferences {
   favorites: string[];
   filter: Filter;
-  views: Record<string, Filter>;
+  views: Record<string, SavedView>;
+  columns: Record<string, ColumnLayout>;
   default_view: string | null;
 }
 export interface Draft {
   config: Config;
   preferences: Preferences;
 }
+export type CheckOutcome =
+  | "Passed"
+  | "Failed"
+  | "Pending"
+  | "Cancelled"
+  | "Skipped";
+export interface CiSummary {
+  outcome: CheckOutcome | "Empty" | "Incomplete" | "Unavailable";
+  total: number;
+  failures: string[];
+}
+export interface CheckRow {
+  source: "CheckRun" | "CommitStatus";
+  name: string;
+  status: string;
+  outcome: CheckOutcome;
+  url: string | null;
+}
 export interface Item {
+  neighborhood?: Snapshot;
   id: string;
   key: string;
   title: string;
@@ -55,13 +85,35 @@ export interface Item {
   people: string[];
   description?: string;
   updated_at: string;
-  ci: string | null;
+  ci: CiSummary | null;
+  head?: string | null;
+  checks?: CheckRow[];
+  check_error?: string | null;
+  author_profiles?: string[];
+  account_profiles?: Record<string, string[]>;
+  profiles?: string[];
   merge_status: string | null;
   raw?: unknown;
-  pr_delivery?: {
-    releases: string[];
-    environments: [string, string, boolean][];
-  } | null;
+  work_evidence?: {
+    show_delivery: boolean;
+    requirements: {
+      target: string;
+      condition: string | null;
+      status: string;
+      evidence: string;
+    }[];
+    implementations: Record<string, PrDelivery | null>;
+  };
+  pr_delivery?: PrDelivery | null;
+}
+export interface PrDelivery {
+  candidate: string | null;
+  candidate_status: EvidenceState;
+  incomplete_releases: string[];
+  release_status: EvidenceState;
+  deployment_status: EvidenceState;
+  releases: string[];
+  environments: [string, string, boolean][];
 }
 export interface Edge {
   condition?: string;
@@ -119,6 +171,8 @@ export interface Advisory {
   url: string;
 }
 export interface Deployment {
+  outcome: string;
+  release_tag: string | null;
   id: number | null;
   environment: string;
   sha: string;
@@ -127,20 +181,32 @@ export interface Deployment {
   created_at: string;
   url: string;
 }
-export interface Repository {
-  name: string;
-  releases: Evidence<Release[]>;
-  upcoming: Evidence<Release | null>;
-  advisories: Evidence<Advisory[]>;
-  deployments: Evidence<Deployment[]>;
-  notes: string[];
-}
 export interface Snapshot {
-  synced_at: string;
   items: Item[];
   edges: Edge[];
-  repositories: Repository[];
-  errors: string[];
+  truncated?: boolean;
+  results?: (Pick<Edge, "from" | "to"> & {
+    condition: string | null;
+    met: boolean;
+    deployment: Pick<
+      Deployment,
+      "id" | "environment" | "sha" | "reference" | "created_at"
+    > | null;
+  })[];
+}
+export interface ScopeCounts {
+  source: Provider;
+  scope: string;
+  total: number;
+  active: number;
+  review: number;
+}
+export interface Metadata {
+  synced_at: string;
+  item_count: number;
+  edge_count: number;
+  repository_count: number;
+  errors: { source: Provider; scope: string; message: string }[];
 }
 export interface AppState {
   settings: {
@@ -152,12 +218,12 @@ export interface AppState {
     database: string;
     environment: Record<string, boolean>;
   };
-  data: { epoch: number; revision: number; snapshot: Snapshot };
+  data: { epoch: number; revision: number; snapshot: Metadata };
   delivery: { epoch: number; revision: number };
   refresh: {
     epoch: number;
     revision: number;
-    jobs: SyncJob[];
+    job_count: number;
     syncing: boolean;
     background_refresh: boolean;
     github_refresh: boolean;
@@ -166,6 +232,21 @@ export interface AppState {
 }
 /** Updates contain complete versioned domains, never partial domain fields. */
 export type StateUpdate = Partial<AppState>;
+export interface ScopeStatus {
+  source: Provider;
+  scope: string;
+  failed: boolean;
+  description: string;
+}
+export interface JobsPage {
+  epoch: number;
+  revision: number;
+  reset: boolean;
+  total: number;
+  pages: number;
+  scopes: ScopeStatus[];
+  jobs: (SyncJob & { slot: number })[];
+}
 export interface SyncJob {
   github?: {
     component: string;
@@ -178,19 +259,6 @@ export interface SyncJob {
     };
     next_due: number;
   } | null;
-  delivery_revoked: boolean;
-  identity: {
-    work:
-      | { provider: "GitHub" }
-      | {
-          provider: "Jira";
-          base_url: string;
-          email_env: string;
-          token_env: string;
-        }
-      | { provider: "Linear"; token_env: string };
-    delivery: { release_branch: string | null } | null;
-  };
   item_id?: string | null;
   source: Provider;
   scope: string;
@@ -213,6 +281,7 @@ export interface WorkRow {
   age: number | null;
 }
 export interface WorkResult {
+  edges: Edge[];
   rows: WorkRow[];
   total: number;
   counts: { active: number; progress: number; review: number; blocked: number };
@@ -222,10 +291,40 @@ export interface WorkResult {
 export type Exposure = "Affected" | "Unaffected" | "Unknown";
 export interface ReleaseReport {
   release: Release;
+  investigation: Pick<
+    import("./operations/contracts").DeliveryRow,
+    | "previous"
+    | "status"
+    | "requirements"
+    | "checks"
+    | "changes"
+    | "gaps"
+    | "prs"
+    | "tickets"
+    | "cached_prs"
+    | "filtered_out"
+    | "coverage"
+    | "sha"
+  > & { attempts: string[] | null; membership_status: EvidenceState };
+  matches: Dependency[][];
   exposure: Exposure[];
   internal: { dependency: Dependency; repositories: string[] }[];
 }
 export interface DeliveryReport {
+  release_count: number;
+  deployment_count: number;
+  environment_counts: Record<string, number>;
+  page: number;
+  pages: number;
+  published: {
+    tag: string;
+    published_at: string;
+    inventory: EvidenceState;
+    prs: number | null;
+    status: string;
+    exposure: Exposure[];
+  }[];
+  page_size: number;
   name: string;
   notes: string[];
   components: Record<
@@ -234,10 +333,11 @@ export interface DeliveryReport {
   >;
   advisories: Advisory[];
   deployments: Deployment[];
+  latest_attempts: string[];
   releases: ReleaseReport[];
   upcoming: ReleaseReport | null;
   fixes: (string | null)[];
-  changes: string[] | null;
+  consumers: string[];
 }
 export type SettingsPage =
   | "GitHub"
@@ -246,6 +346,7 @@ export type SettingsPage =
   | "Developers"
   | "Views"
   | "Storage"
+  | "Logs"
   | "Advanced";
 export interface Discovery {
   next_cursor: string | null;

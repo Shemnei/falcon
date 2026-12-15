@@ -24,8 +24,24 @@ const icons = {
   pr: GitPullRequest,
   person: User,
 };
-export const developerHref = (name: string) =>
-  `#/metrics?${new URLSearchParams({ tab: "Developer", label: name })}`;
+export function developerHref(name: string, context?: URLSearchParams) {
+  const params = new URLSearchParams({ tab: "Developer", label: name });
+  if (context)
+    for (const key of [
+      "start",
+      "end",
+      "source",
+      "scope",
+      "kind",
+      "status",
+      "text",
+      "developer",
+      "interval",
+    ]) {
+      if (context.has(key)) params.set(key, context.get(key)!);
+    }
+  return `#/metrics?${params}`;
+}
 
 export function ObjectLink({
   href,
@@ -50,6 +66,36 @@ export function ObjectLink({
       <Icon size={14} aria-hidden="true" />
       <span>{children}</span>
     </a>
+  );
+}
+
+export function Account({
+  id,
+  profiles,
+  context,
+}: {
+  id: string;
+  profiles?: string[];
+  context?: URLSearchParams;
+}) {
+  return (
+    <>
+      {id}
+      {profiles?.length ? " " : null}
+      {profiles?.map((name) => {
+        const params = new URLSearchParams(context);
+        params.set("developer", name);
+        return (
+          <ObjectLink
+            key={name}
+            kind="person"
+            href={developerHref(name, params)}
+          >
+            {name}
+          </ObjectLink>
+        );
+      })}
+    </>
   );
 }
 
@@ -94,7 +140,10 @@ export function scopeHref(
     ...children,
   ];
   const params = new URLSearchParams({ trail: JSON.stringify(trail) });
-  if (detail) params.set("detail", detail);
+  if (detail) {
+    params.set("detail", detail);
+    params.set("full", "1");
+  }
   return `#/work?${params}`;
 }
 export const releaseHref = (repo: string, tag: string, upcoming = false) =>

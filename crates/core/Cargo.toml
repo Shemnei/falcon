@@ -9,7 +9,6 @@ anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
-rusqlite = { version = "0.38", features = ["bundled"] }
 semver = "1"
 pep440_rs = "0.7"
 url = "2"

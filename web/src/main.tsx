@@ -1,15 +1,16 @@
 import React from "react";
+import { Provider as TooltipProvider } from "@radix-ui/react-tooltip";
 import ReactDOM from "react-dom/client";
 import App from "./App";
-import { TablePreferences } from "./TablePreferences";
+import { DensityProvider } from "./components/collection/Preferences";
 import "./styles.css";
-import "./workspace-layout.css";
-import "./work/work-queue.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <TablePreferences>
-      <App />
-    </TablePreferences>
+    <DensityProvider>
+      <TooltipProvider delayDuration={350}>
+        <App />
+      </TooltipProvider>
+    </DensityProvider>
   </React.StrictMode>,
 );

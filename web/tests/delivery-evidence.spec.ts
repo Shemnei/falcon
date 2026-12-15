@@ -1,3 +1,4 @@
+import {bootstrap,evidenceRoutes} from "./fixtures";
 import { expect, test, type Page } from "@playwright/test";
 import type { DeliveryReport, EvidenceState } from "../src/types";
 import { browserTree } from "../src/browser/model";
@@ -11,11 +12,12 @@ const failed = (error: string, cached = true): EvidenceState => ({
 
 async function install(page: Page, report: DeliveryReport) {
   const data = workspace();
-  await page.route("**/api/state", (route) => route.fulfill({ json: data }));
+  await evidenceRoutes(page,data);
+  await page.route("**/api/state", (route) => route.fulfill({ json:bootstrap(data)}));
   await page.route("**/api/query", (route) =>
     route.fulfill({ json: workResult(rows(data)) }),
   );
-  await page.route("**/api/delivery", (route) =>
+  await page.route("**/api/delivery/repositories*", (route) =>
     route.fulfill({ json: { repositories: [report] } }),
   );
   return data;
@@ -25,13 +27,8 @@ test("partial delivery jobs resume without resetting successful components", asy
   page,
 }) => {
   const data = await install(page, delivery());
-  data.refresh.jobs = [
+  data.jobs = [
     {
-      delivery_revoked: false,
-      identity: {
-        work: { provider: "GitHub" },
-        delivery: { release_branch: null },
-      },
       source: "GitHub",
       scope: "acme/platform",
       state: "Partial",
@@ -39,7 +36,7 @@ test("partial delivery jobs resume without resetting successful components", asy
       error: "advisories: alerts forbidden",
     },
   ];
-  data.refresh.jobs[0].github = {
+  data.jobs[0].github = {
     component: "Advisories",
     next_due: 0,
     cursor: {
@@ -59,7 +56,7 @@ test("partial delivery jobs resume without resetting successful components", asy
     refresh = route.request().postDataJSON();
     return route.fulfill({ status: 202, body: "" });
   });
-  await page.goto("/");
+  await page.goto("/#/work");
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page
     .getByRole("tab", { name: "Storage & sync", exact: true })
@@ -91,10 +88,15 @@ test("delivery preserves visible cached components and distinguishes failed inve
   const report = delivery();
   report.components.advisories = failed("alerts forbidden");
   report.components.deployments = failed("deployment timeout");
+  report.deployments[0].outcome = "Stale";
+  for (const entry of [report.upcoming!, ...report.releases]) {
+    entry.investigation.coverage = {...entry.investigation.coverage, advisories:report.components.advisories, deployments:report.components.deployments, affected:0, unknown:1};
+    entry.matches = [[]];
+  }
   report.upcoming!.release.inventory.status = failed("blob timeout");
   report.upcoming!.exposure = ["Unknown"];
   report.releases[0].exposure = ["Unknown"];
-  report.changes = null;
+  report.upcoming!.investigation.changes = null;
   await install(page, report);
   await page.goto("/#/repos/acme%2Fplatform?tab=Environments");
   await expect(
@@ -106,7 +108,7 @@ test("delivery preserves visible cached components and distinguishes failed inve
   await expect(
     page.getByRole("heading", { name: "production", exact: true }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Releases", exact: true }).click();
+  await page.locator('.repo-navigation').getByRole("tab", { name: "Releases", exact: true }).click();
   await expect(
     page.getByRole("alert").filter({ hasText: "blob timeout" }),
   ).toBeVisible();
@@ -124,7 +126,7 @@ test("delivery preserves visible cached components and distinguishes failed inve
   await expect(
     page.locator(".release-card").filter({ hasText: "v1.4.0" }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Security", exact: true }).click();
+  await page.locator('.repo-navigation').getByRole("tab", { name: "Security", exact: true }).click();
   await page.locator(".advisory-row > summary").first().click();
   await expect(page.getByRole("link", { name: "GHSA-test" })).toBeVisible();
   await expect(page.getByText("No available security alerts.")).toHaveCount(0);
@@ -138,7 +140,6 @@ test("first-fetch failure is unavailable, successful empty is fresh, and not-fet
   report.upcoming = null;
   report.deployments = [];
   report.advisories = [];
-  report.changes = null;
   report.fixes = [];
   report.components = {
     releases: failed("release timeout", false),
@@ -154,7 +155,7 @@ test("first-fetch failure is unavailable, successful empty is fresh, and not-fet
   await expect(page.getByText("No available security alerts.")).toHaveCount(0);
   await page
     .locator(".repo-navigation")
-    .getByRole("button", { name: "Overview" })
+    .getByRole("tab", { name: "Overview" })
     .click();
   await expect(
     page.getByRole("status").filter({ hasText: "deployments:" }),
@@ -183,7 +184,7 @@ test("first-fetch failure is unavailable, successful empty is fresh, and not-fet
       .filter({ hasText: "Security alerts" })
       .locator("strong"),
   ).toHaveText("00");
-  await page.getByRole("button", { name: "Security", exact: true }).click();
+  await page.locator('.repo-navigation').getByRole("tab", { name: "Security", exact: true }).click();
   await expect(page.getByText("No available security alerts.")).toBeVisible();
 });
 
@@ -212,6 +213,26 @@ test("hierarchy carries collection and inventory errors through release and depe
   expect(nodes.find((n) => n.kind === "Security advisory")?.subtitle).toContain(
     "alerts forbidden",
   );
+});
+
+test("failed discovery leaves candidate comparisons visible but unconfirmed", async ({ page }) => {
+  const report = delivery();
+  report.components.releases = failed("release timeout");
+  for (const entry of [report.upcoming!, ...report.releases]) {
+    entry.investigation.membership_status = report.components.releases;
+    entry.investigation.cached_prs = entry.investigation.prs!;
+    entry.investigation.prs = null;
+  }
+  const data = await install(page, report);
+  await page.goto("/#/repos/acme%2Fplatform?tab=Releases");
+  const card = page.locator(".release-card.upcoming");
+  await expect(card.getByText("Cached comparison")).toBeVisible();
+  await expect(card.getByRole("alert")).toContainText("release timeout");
+  await expect(card.locator(".included-work")).toContainText("Implement release inspection");
+  const tree = browserTree(bootstrap(data), [report], [], data.data.snapshot);
+  const candidate = [...tree.nodes.values()].find((n) => n.kind === "Release" && n.title === "main")!;
+  expect(candidate.subtitle).toContain("release timeout");
+  expect(candidate.children.some((id) => tree.nodes.get(id)?.kind === "Pull request")).toBe(false);
 });
 
 test("resolved commit and retained inventory provenance remain distinct", async ({

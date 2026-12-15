@@ -1,12 +1,15 @@
 pub mod activity;
+mod checks;
 pub mod delivery;
+pub mod dependencies;
+pub mod identity;
 pub mod metrics;
 pub mod model;
 pub mod package;
 pub mod pr_metrics;
 pub mod query;
+mod records;
 pub mod review_metrics;
 pub mod search;
 pub mod security;
 pub mod settings;
-pub mod store;

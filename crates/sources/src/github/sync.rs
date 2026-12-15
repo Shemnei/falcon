@@ -62,6 +62,14 @@ pub struct GitHubCursor {
     pub reconciled_at: Option<String>,
     pub version: Option<String>,
 }
+impl GitHubCursor {
+    pub fn defer_release(&mut self, tag: &str) {
+        self.continuations.insert(
+            tag.into(),
+            json!({"phase":self.phase,"data":self.data.take(),"version":self.version.take()}),
+        );
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GitHubProgress {
@@ -199,7 +207,10 @@ fn run_with(client: &impl GitHubRead, job: &crate::Job) -> Result<crate::ScopeRe
                     Some(repository),
                     &mut progress.cursor,
                 )?;
-                result.repository = Some(observation);
+                result.repository = Some(RepositoryObservation {
+                    release_detail: Some(observation),
+                    ..Default::default()
+                });
                 if let Some(at) = progress.cursor.retry_after.get(&tag)
                     && progress.cursor.phase < 3
                 {
@@ -210,10 +221,7 @@ fn run_with(client: &impl GitHubRead, job: &crate::Job) -> Result<crate::ScopeRe
                 }
                 if !done {
                     if progress.next_due > now.timestamp() {
-                        progress.cursor.continuations.insert(
-                            tag.clone(),
-                            json!({"phase":progress.cursor.phase,"data":progress.cursor.data}),
-                        );
+                        progress.cursor.defer_release(&tag);
                         progress.cursor.target = None;
                         progress.cursor.started = None;
                         progress.cursor.phase = 0;
@@ -246,21 +254,18 @@ fn run_with(client: &impl GitHubRead, job: &crate::Job) -> Result<crate::ScopeRe
                 .as_ref()
                 .and_then(|r| r.releases.value.first())
                 .map(|r| r.tag.as_str());
-            let (mut observation, done) = delivery::step_release(
+            let (observation, done) = delivery::step_release(
                 client,
                 repo,
                 &branch,
                 baseline,
-                job.repository.as_ref(),
+                job.repository.as_deref(),
                 &mut progress.cursor,
             )?;
-            observation.upcoming = match observation.releases {
-                ComponentOutcome::Fresh(mut releases) => ComponentOutcome::Fresh(releases.pop()),
-                ComponentOutcome::Failed(error) => ComponentOutcome::Failed(error),
-                ComponentOutcome::NotRequested => ComponentOutcome::NotRequested,
-            };
-            observation.releases = ComponentOutcome::NotRequested;
-            result.repository = Some(observation);
+            result.repository = Some(RepositoryObservation {
+                upcoming: ComponentOutcome::Fresh(Some(observation)),
+                ..Default::default()
+            });
             if !done {
                 if let Some(at) = progress.cursor.retry_after.get(&branch)
                     && progress.cursor.phase < 3
@@ -302,7 +307,7 @@ fn run_with(client: &impl GitHubRead, job: &crate::Job) -> Result<crate::ScopeRe
                     client,
                     repo,
                     std::slice::from_ref(record),
-                    job.repository.as_ref(),
+                    job.repository.as_deref(),
                 )?
             } else {
                 vec![]
@@ -462,8 +467,7 @@ pub(super) fn pull_request(repo: &str, pr: &Value) -> Item {
         people,
         description: text(pr, "body"),
         updated_at: text(pr, "updated_at"),
-        ci: None,
-        merge_status: None,
+        checks: None,
         raw,
     }
 }
@@ -489,23 +493,30 @@ pub(super) fn enrich(
         0 => {
             let (owner, name) = repo.split_once('/').context("Invalid repository")?;
             let query = format!(
-                "query {{ repository(owner:{},name:{}) {{ pullRequest(number:{number}) {{ additions deletions changedFiles mergeStateStatus reviewDecision }} }} }}",
+                "query {{ repository(owner:{},name:{}) {{ pullRequest(number:{number}) {{ headRefOid additions deletions changedFiles mergeStateStatus reviewDecision }} }} }}",
                 json!(owner),
                 json!(name)
             );
             let response = client.graphql(&query)?;
             let value = &response["data"]["repository"]["pullRequest"];
             anyhow::ensure!(value.is_object(), "Pull request details unavailable");
-            for key in [
-                "additions",
-                "deletions",
-                "changedFiles",
-                "mergeStateStatus",
-                "reviewDecision",
-            ] {
+            let sha = value["headRefOid"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .context("Missing PR head")?;
+            anyhow::ensure!(
+                item.raw["headRefOid"] == sha,
+                "PR head changed; refresh discovery"
+            );
+            item.checks = Some(Checks {
+                sha: sha.into(),
+                merge_status: value["mergeStateStatus"].as_str().map(str::to_owned),
+                rows: Vec::new(),
+                complete: false,
+            });
+            for key in ["additions", "deletions", "changedFiles", "reviewDecision"] {
                 item.raw[key] = value[key].clone();
             }
-            item.merge_status = value["mergeStateStatus"].as_str().map(str::to_owned);
             true
         }
         1 => {
@@ -576,6 +587,29 @@ pub(super) fn enrich(
             if phase == 2 {
                 if done {
                     item.raw["reviewEvents"] = item.raw["reviews"].clone();
+                    // Publish reviewer membership with the reviews, even if a
+                    // later timeline or CI page fails.
+                    item.people = std::iter::once(&item.raw["author"]["login"])
+                        .chain(["assignees", "reviewRequests"].into_iter().flat_map(|key| {
+                            item.raw[key]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .map(|p| &p["login"])
+                        }))
+                        .chain(
+                            item.raw["reviews"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .map(|r| &r["author"]["login"]),
+                        )
+                        .filter_map(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .collect();
+                    item.people.sort();
+                    item.people.dedup();
                 }
                 item.raw["completeReviews"] = done.into();
             }
@@ -584,50 +618,46 @@ pub(super) fn enrich(
             }
             done
         }
-        4 => {
-            let sha = item.raw["headRefOid"].as_str().context("Missing PR head")?;
+        4 | 5 => {
+            let checks = item.checks.as_mut().context("Missing PR detail session")?;
+            let sha = &checks.sha;
+            anyhow::ensure!(
+                item.raw["headRefOid"] == *sha && !checks.complete,
+                "Invalid PR detail session"
+            );
+            let (endpoint, key, source) = if phase == 4 {
+                ("check-runs", "check_runs", CheckSource::CheckRun)
+            } else {
+                ("status", "statuses", CheckSource::CommitStatus)
+            };
             let value = client.get(&format!(
-                "repos/{repo}/commits/{sha}/check-runs?per_page={size}&page={page}"
+                "repos/{repo}/commits/{sha}/{endpoint}?per_page={size}&page={page}"
             ))?;
-            let records = value["check_runs"]
-                .as_array()
-                .context("Missing check runs")?;
-            let values = records.iter().map(|r| json!({"name":r["name"],"status":text(r,"status").to_uppercase(),"conclusion":text(r,"conclusion").to_uppercase()})).collect();
-            let done = records.len() < size;
-            append(&mut item.raw, "statusCheckRollup", values, page == 1, done);
-            done
+            let records = value[key].as_array().context("Missing PR checks")?;
+            checks.rows.extend(records.iter().map(|r| {
+                let (name, status, url) = match source {
+                    CheckSource::CheckRun => (
+                        "name",
+                        r["conclusion"].as_str().or_else(|| r["status"].as_str()),
+                        r["html_url"].as_str().or_else(|| r["details_url"].as_str()),
+                    ),
+                    CheckSource::CommitStatus => {
+                        ("context", r["state"].as_str(), r["target_url"].as_str())
+                    }
+                };
+                Check {
+                    source,
+                    name: text(r, name),
+                    status: status.unwrap_or("UNKNOWN").to_ascii_uppercase(),
+                    url: url.map(str::to_owned),
+                }
+            }));
+            records.len() < size
         }
-        _ => {
-            let sha = item.raw["headRefOid"].as_str().context("Missing PR head")?;
-            let value = client.get(&format!(
-                "repos/{repo}/commits/{sha}/status?per_page={size}&page={page}"
-            ))?;
-            let records = value["statuses"]
-                .as_array()
-                .context("Missing commit statuses")?;
-            let values = records
-                .iter()
-                .map(|r| json!({"name":r["context"],"state":text(r,"state").to_uppercase()}))
-                .collect();
-            let done = records.len() < size;
-            append(&mut item.raw, "statusContexts", values, page == 1, done);
-            if done {
-                let mut checks = item.raw["statusCheckRollup"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default();
-                checks.extend(
-                    item.raw["statusContexts"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .cloned(),
-                );
-                item.ci = Some(super::ci_summary(&json!(checks)));
-            }
-            done
-        }
+        _ => anyhow::bail!("Unknown PR enrichment phase"),
     };
+    item.raw["githubDetailError"] = Value::Null;
+    item.raw["githubDetailCursor"] = Value::Null;
     if done {
         cursor.phase += 1;
         // run() advances the page after an unfinished step.
@@ -636,20 +666,9 @@ pub(super) fn enrich(
     }
     let finished = cursor.phase > 5;
     if finished {
+        item.checks.as_mut().context("Missing PR checks")?.complete = true;
         item.raw["githubDetailUpdatedAt"] = json!(item.updated_at);
         item.raw["githubDetailFetchedAt"] = json!(chrono::Utc::now().timestamp());
-        item.raw["githubDetailError"] = Value::Null;
-        item.raw["githubDetailCursor"] = Value::Null;
-        item.people.extend(
-            item.raw["reviews"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|r| r["author"]["login"].as_str().map(str::to_owned))
-                .collect::<Vec<_>>(),
-        );
-        item.people.sort();
-        item.people.dedup();
     }
     Ok((item, finished))
 }
@@ -764,16 +783,20 @@ mod tests {
             json!({"sha":"head","commit":{"tree":{"sha":"tree"}}}),
         );
         let mut job = job(GitHubComponent::ReleaseDetails);
-        job.repository = Some(Repository {
-            releases: Evidence {
-                value: vec![Release {
-                    tag: "v1".into(),
+        job.repository = Some(
+            Repository {
+                releases: Evidence {
+                    value: vec![Release {
+                        tag: "v1".into(),
+                        ..Default::default()
+                    }]
+                    .into(),
                     ..Default::default()
-                }],
+                },
                 ..Default::default()
-            },
-            ..Default::default()
-        });
+            }
+            .into(),
+        );
         job.github.as_mut().unwrap().progress.cursor.target = Some("v1".into());
         for _ in 0..3 {
             let result = run_with(&fake, &job).unwrap();
@@ -854,6 +877,88 @@ mod tests {
             matches!(observation.releases, ComponentOutcome::Fresh(ref releases) if releases.len() == 25)
         );
         assert_eq!(result.github.unwrap().cursor.page, 2);
+    }
+
+    #[test]
+    fn single_pr_keeps_discovered_head_after_detail_failure_and_rejects_mismatched_metadata() {
+        let mut fake = Fake::default();
+        fake.values
+            .insert("repos/org/repo/pulls/1".into(), record(1));
+        fake.graphql.borrow_mut().push(json!({"data":{"repository":{"pullRequest":{"headRefOid":"other","mergeStateStatus":"CLEAN"}}}}));
+        let item = super::super::sync_item_with(&fake, "org/repo", "org/repo#1").unwrap();
+        assert_eq!(item.raw["headRefOid"], "head");
+        assert!(
+            item.raw["githubDetailError"]
+                .as_str()
+                .unwrap()
+                .contains("head changed")
+        );
+        assert_eq!(item.ci(), Some(Ci::Unavailable));
+        assert!(item.merge_status().is_none());
+    }
+
+    #[test]
+    fn external_failure_is_exposed_after_both_paginated_connections_finish() {
+        for mixed in [false, true] {
+            let mut fake = Fake::default();
+            fake.graphql.borrow_mut().extend([
+                json!({"data":{"repository":{"pullRequest":{"headRefOid":"head","mergeStateStatus":"CLEAN"}}}}),
+                json!({"data":{"repository":{"pullRequest":{"reviews":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}}),
+                json!({"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}}),
+            ]);
+            fake.values.insert(
+                "repos/org/repo/issues/1/comments?per_page=1&page=1".into(),
+                json!([]),
+            );
+            let mut page = |path: &str, value| {
+                fake.values
+                    .insert(format!("repos/org/repo/commits/head/{path}"), value);
+            };
+            if mixed {
+                page(
+                    "check-runs?per_page=1&page=1",
+                    json!({"check_runs":[{"name":"unit","conclusion":"success","html_url":"https://ci/unit"}]}),
+                );
+                page("check-runs?per_page=1&page=2", json!({"check_runs":[]}));
+            } else {
+                page("check-runs?per_page=1&page=1", json!({"check_runs":[]}));
+            }
+            page(
+                "status?per_page=1&page=1",
+                json!({"statuses":[{"context":"integration","state":"failure","target_url":"https://ci/error"}]}),
+            );
+            page(
+                "status?per_page=1&page=2",
+                json!({"statuses":[{"context":"lint","state":"pending"}]}),
+            );
+            page("status?per_page=1&page=3", json!({"statuses":[]}));
+            let mut job = job(GitHubComponent::PullRequestDetails);
+            let plan = job.github.as_mut().unwrap();
+            plan.progress.cursor.page_size = 1;
+            plan.target = Some(pull_request("org/repo", &record(1)));
+            let item = loop {
+                let result = run_with(&fake, &job).unwrap();
+                let item = result.items.into_iter().next().unwrap();
+                let plan = job.github.as_mut().unwrap();
+                plan.progress = result.github.unwrap();
+                if plan.progress.cursor.started.is_none() {
+                    break item;
+                }
+                assert_eq!(item.ci(), Some(Ci::Incomplete));
+                assert!(item.merge_status().is_none());
+                plan.target = Some(item);
+            };
+            let summary = item.ci_summary().unwrap();
+            assert_eq!(summary.outcome, Ci::Failed);
+            assert_eq!(summary.failures, ["integration"]);
+            assert_eq!(summary.total, 2 + usize::from(mixed));
+            let rows = &item.head_checks().unwrap().rows;
+            let failed = &rows[usize::from(mixed)];
+            assert_eq!(failed.source, CheckSource::CommitStatus);
+            assert_eq!(failed.url.as_deref(), Some("https://ci/error"));
+            assert_eq!(rows.last().unwrap().outcome(), Ci::Pending);
+            assert_eq!(falcon_core::query::pr_state(&item), "In review");
+        }
     }
 
     #[test]

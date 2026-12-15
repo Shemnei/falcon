@@ -1,0 +1,207 @@
+.data-table {
+  min-width: 0;
+  max-width: 100%;
+}
+.data-table .table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  scroll-padding-top: var(--row);
+}
+.data-table-content :is(td, th) {
+  vertical-align: top;
+}
+.data-table-content td small {
+  color: var(--muted);
+}
+.data-table-content tbody tr:focus-within {
+  background: var(--raised);
+}
+.data-table table.data-table-content {
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--type-body);
+  font-variant-numeric: tabular-nums;
+}
+.data-table .data-table-content :is(td, th) {
+  height: var(--row);
+  padding: 3px var(--inset);
+  line-height: 1.4;
+  vertical-align: middle;
+  border-bottom: 1px solid var(--separator);
+  overflow-wrap: anywhere;
+}
+.data-table .data-table-content thead th {
+  position: sticky;
+  top: 0;
+  background: var(--panel);
+  z-index: 2;
+  white-space: nowrap;
+  font-size: var(--type-label);
+  font-weight: 600;
+}
+.data-table .interactive-table td {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.interactive-table .table-title {
+  display: inline-flex;
+  max-width: min(100%, 56ch);
+  gap: 8px;
+  vertical-align: middle;
+  white-space: nowrap;
+  line-height: 1.4;
+  text-decoration: none;
+}
+.interactive-table .table-title > :is(span, small) {
+  display: inline-block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+}
+.interactive-table .table-title small {
+  flex-shrink: 0;
+  max-width: 45%;
+  margin: 0;
+  font: var(--type-meta) var(--mono);
+}
+@media (max-width: 760px) {
+  .interactive-table .table-title {
+    max-width: min(100%, calc(100vw - 96px));
+  }
+}
+.interactive-table .table-title:hover span {
+  text-decoration: underline;
+}
+.interactive-table .table-related:not([open]) {
+  display: inline-block;
+  margin-left: 8px;
+}
+.interactive-table .table-related summary {
+  padding: 0;
+}
+.interactive-table.work-table .scope-link {
+  margin: 0;
+  white-space: nowrap;
+}
+.interactive-table .badge {
+  margin-inline-start: 4px;
+  padding-block: 0;
+}
+.interactive-table td details[open],
+.interactive-table td .browser-facts {
+  white-space: normal;
+}
+.collection-manager .data-table td > small,
+.interactive-table td > small {
+  display: inline-block;
+  margin: 0 0 0 8px;
+}
+.inbox-table td > div {
+  display: inline-block;
+  margin-right: 8px;
+}
+.interactive-table .table-group th {
+  background: var(--panel);
+  font-size: var(--type-label);
+}
+.column-header,
+.column-header button,
+.table-group button {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  text-align: left;
+}
+.column-header {
+  position: relative;
+  cursor: grab;
+  height: calc(var(--row) - 8px);
+}
+.column-header button {
+  flex: 1;
+}
+.column-header button:hover,
+.column-header button:focus-visible {
+  color: var(--accent);
+}
+.table-group button[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+.column-resize,
+.resize-handle {
+  position: absolute;
+  cursor: col-resize;
+  touch-action: none;
+  width: 8px;
+  height: 100%;
+  z-index: 3;
+  top: 0;
+}
+.column-resize {
+  right: calc(-4px - var(--inset));
+  opacity: 0;
+}
+th:last-child .column-resize {
+  right: calc(0px - var(--inset));
+}
+thead:hover .column-resize,
+.column-resize:focus-visible {
+  opacity: 1;
+}
+.column-resize:after,
+.resize-handle:after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 3px;
+  width: 1px;
+  background: var(--line);
+}
+:is(.column-resize, .resize-handle):is(:hover, :active):after {
+  width: 2px;
+  background: var(--accent);
+}
+[data-record] {
+  cursor: pointer;
+}
+.data-table tr[data-record]:hover td {
+  background: var(--raised);
+}
+.data-table tr[data-record][aria-selected="true"] td,
+.board .work-card[aria-selected="true"] {
+  background: var(--selected);
+}
+.data-table tr[aria-selected="true"] td:first-child,
+.board .work-card[aria-selected="true"] {
+  box-shadow: inset 2px 0 var(--accent);
+}
+.workspace-content .work-page > .data-table,
+.inbox-page > .data-table {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+.workspace-content .work-page > .data-table .table-wrap,
+.inbox-page > .data-table .table-wrap {
+  max-height: 100%;
+  overflow: auto;
+}
+.workspace-content .pagination,
+.inspector .pagination {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-height: calc(var(--control) + 12px);
+  padding: 6px 0;
+  color: var(--muted);
+  font-size: var(--type-meta);
+  flex-shrink: 0;
+}
+.work-page > .pagination,
+.operations > .pagination,
+.inbox-page > .pagination {
+  margin-top: auto;
+}

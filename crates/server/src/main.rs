@@ -1,16 +1,14 @@
 mod api;
+#[cfg(test)]
+mod benchmark;
 mod delivery;
-mod inbox;
+mod logs;
 mod sync;
 #[cfg(test)]
 mod tests;
 
-use falcon_core::{model::*, store::Store};
-use std::{
-    future::IntoFuture,
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
+use falcon_storage::{SCHEMA_VERSION, Store};
+use std::{future::IntoFuture, path::PathBuf, sync::Arc};
 
 fn main() -> anyhow::Result<()> {
     let runtime = tokio::runtime::Runtime::new()?;
@@ -23,6 +21,8 @@ fn main() -> anyhow::Result<()> {
 async fn run() -> anyhow::Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let demo = args.iter().any(|arg| arg == "--demo");
+    let status = args.iter().any(|arg| arg == "--db-status");
+    anyhow::ensure!(!status || args.len() == 1, "Use --db-status on its own");
     if demo && args.iter().any(|arg| arg == "--help") {
         println!("{}", falcon_demo::HELP);
         return Ok(());
@@ -46,25 +46,38 @@ async fn run() -> anyhow::Result<()> {
             .map(PathBuf::from)
             .unwrap_or_else(|| directories.data_local_dir().to_owned())
     };
-    let store = Store::open(&path.join("falcon.sqlite"))?;
-    let config: Config = store.load("config")?;
-    if std::env::args().any(|arg| arg == "--check") {
-        config.validate()?;
+    let database = path.join("falcon.sqlite");
+    if status {
+        let version = falcon_storage::schema_version(&database)?;
         println!(
-            "Falcon storage OK: {} ({} opted-in repositories)",
-            path.display(),
-            config.repositories.len()
+            "{}: schema v{version}, target v{SCHEMA_VERSION}",
+            database.display()
         );
         return Ok(());
     }
-    let runtime = api::Runtime::new(store)?;
+    let store = Store::open(&database)?;
+    if args.iter().any(|arg| arg == "--check") {
+        store.check()?;
+        store.load_jobs::<falcon_application::sync::SyncJob>()?;
+        println!(
+            "Falcon storage OK: {} (schema v{SCHEMA_VERSION}, {} opted-in repositories)",
+            store.path(),
+            store.config()?.repositories.len()
+        );
+        return Ok(());
+    }
+    let mut runtime = api::Runtime::new(store)?;
+    let log_dir = path.join("logs");
+    let _log_guard = logs::init(&log_dir)?;
+    runtime.log_dir = Some(log_dir);
+    tracing::info!("Server starting");
     if !runtime.demo_mode {
         falcon_sources::credentials::configure(&path)?;
-        falcon_sources::configure_github_cache(&path.join("falcon.sqlite"))?;
+        falcon_sources::configure_github_cache(runtime.store.github_cache()?);
     }
     let (events, _) = tokio::sync::broadcast::channel(32);
     let state = api::AppState {
-        runtime: Arc::new(Mutex::new(runtime)),
+        runtime: Arc::new(falcon_application::runtime::Shared::new(runtime)),
         events,
         shutdown: tokio_util::sync::CancellationToken::new(),
     };

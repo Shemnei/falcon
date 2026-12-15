@@ -25,7 +25,7 @@ pub(crate) fn check_running() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Scope {
     pub source: Source,
     pub scope: String,
@@ -71,7 +71,7 @@ pub struct Job {
     pub item: Option<Item>,
     pub scope: Scope,
     pub since: Option<String>,
-    pub repository: Option<Repository>,
+    pub repository: Option<std::sync::Arc<Repository>>,
 }
 pub struct ScopeResult {
     pub github: Option<GitHubProgress>,
@@ -85,14 +85,14 @@ pub enum Update {
 }
 
 /// One bounded queue shared by all providers; results are consumed as jobs finish.
-pub fn sync(config: &Config, jobs: &[Job], progress: impl FnMut(Update)) {
+pub fn sync(config: &Config, jobs: &[Job], progress: impl FnMut(Vec<Update>) -> bool) {
     run_jobs(jobs, |job| sync_scope(config, job), progress);
 }
 
 fn run_jobs(
     jobs: &[Job],
     run: impl Fn(&Job) -> anyhow::Result<ScopeResult> + Sync,
-    mut progress: impl FnMut(Update),
+    mut progress: impl FnMut(Vec<Update>) -> bool,
 ) {
     let next = AtomicUsize::new(0);
     std::thread::scope(|threads| {
@@ -118,8 +118,21 @@ fn run_jobs(
             });
         }
         drop(tx);
-        for update in rx {
-            progress(update);
+        while let Ok(first) = rx.recv() {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            let mut batch = vec![first];
+            while batch.len() < 32 {
+                let Some(wait) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                    break;
+                };
+                let Ok(update) = rx.recv_timeout(wait) else {
+                    break;
+                };
+                batch.push(update);
+            }
+            if !progress(batch) {
+                break;
+            }
         }
     });
 }
@@ -221,7 +234,7 @@ mod tests {
                 }),
                 ..Default::default()
             };
-            let item: Item = serde_json::from_value(serde_json::json!({"id":format!("jira:{base}:ENG-1"),"key":"ENG-1","title":"Old title","url":"","source":"Jira","kind":"Ticket","scope":"ENG","stage":"Backlog","source_status":"Open","people":[],"description":"","updated_at":"","ci":null,"merge_status":null,"raw":null})).unwrap();
+            let item: Item = serde_json::from_value(serde_json::json!({"id":format!("jira:{base}:ENG-1"),"key":"ENG-1","title":"Old title","url":"","source":"Jira","kind":"Ticket","scope":"ENG","stage":"Backlog","source_status":"Open","people":[],"description":"","updated_at":"","raw":null})).unwrap();
             let result = sync_scope(
                 &config,
                 &Job {
@@ -298,12 +311,17 @@ mod tests {
                     incremental: false,
                 })
             },
-            |update| match update {
-                Update::Started(_) => started += 1,
-                Update::Finished(_, result) => {
-                    completed += 1;
-                    failed += usize::from(result.is_err());
+            |batch| {
+                for update in batch {
+                    match update {
+                        Update::Started(_) => started += 1,
+                        Update::Finished(_, result) => {
+                            completed += 1;
+                            failed += usize::from(result.is_err());
+                        }
+                    }
                 }
+                true
             },
         );
         assert_eq!(maximum.load(Ordering::SeqCst), 4);

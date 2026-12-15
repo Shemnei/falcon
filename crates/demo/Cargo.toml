@@ -10,4 +10,5 @@ chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 falcon-core = { path = "../core" }
+falcon-storage = { path = "../storage" }
 falcon-sources = { path = "../sources" }

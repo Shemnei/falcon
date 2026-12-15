@@ -1,6 +1,10 @@
 import { ChevronRight } from "lucide-react";
 import type { BrowserNode } from "./model";
 import { ObjectLink } from "../objectLinks";
+import {
+  ObjectRecord,
+  type RecordTarget,
+} from "../components/collection/Record";
 
 export function NodeFacts({
   node,
@@ -45,34 +49,29 @@ export function NodeActions({
 }
 export function NodeCard({
   node,
-  open,
+  target,
   actions,
 }: {
   node: BrowserNode;
-  open: () => void;
+  target: RecordTarget;
   actions: React.ReactNode;
 }) {
   return (
-    <article
-      className="work-card browser-card"
-      onClick={(event) => {
-        if (!(event.target as Element).closest("button, a")) open();
-      }}
-    >
-      <div className="card-top">
-        <span>{node.kind}</span>
-        {node.children.length > 0 && (
-          <span>
-            {node.children.length} items <ChevronRight size={12} />
-          </span>
-        )}
-      </div>
-      <button className="card-title" onClick={open}>
-        {node.title}
-      </button>
-      <p className="muted small">{node.subtitle}</p>
-      <NodeFacts node={node} />
-      {actions}
-    </article>
+    <ObjectRecord target={target}>
+      <article className="work-card browser-card">
+        <div className="card-top">
+          <span>{node.kind}</span>
+          {node.children.length > 0 && (
+            <span>
+              {node.children.length} items <ChevronRight size={12} />
+            </span>
+          )}
+        </div>
+        <button className="card-title">{node.title}</button>
+        <p className="muted small">{node.subtitle}</p>
+        <NodeFacts node={node} />
+        {actions}
+      </article>
+    </ObjectRecord>
   );
 }

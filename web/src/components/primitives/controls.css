@@ -1,0 +1,333 @@
+.menu-search {
+  width: 100%;
+  margin-bottom: 6px;
+}
+.menu {
+  max-width: min(420px, 90vw);
+}
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  padding: 7px 11px;
+  white-space: nowrap;
+  font-size: var(--type-label);
+  font-weight: 500;
+  transition:
+    background-color 0.15s,
+    border-color 0.15s,
+    color 0.15s;
+}
+.button:hover:not(:disabled) {
+  background: var(--selected);
+  border-color: var(--line);
+}
+.button.primary {
+  font-weight: 650;
+}
+.button.subtle {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+}
+.button.subtle:hover {
+  background: var(--raised);
+}
+.button.selected {
+  border-color: var(--line);
+  background: var(--selected);
+  color: var(--violet);
+}
+.icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px;
+  color: var(--muted);
+  transition:
+    background-color 0.15s,
+    color 0.15s,
+    opacity 0.15s;
+}
+.icon-button:hover {
+  color: var(--violet);
+  background: var(--selected);
+}
+.button-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.menu {
+  z-index: 100;
+  min-width: 190px;
+  max-height: 400px;
+  overflow: auto;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  padding: 5px;
+  box-shadow: none;
+  animation: appear 0.15s ease;
+}
+.menu-item {
+  font-size: var(--type-body);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 9px 10px;
+  cursor: pointer;
+  outline: none;
+}
+.menu-item[data-highlighted] {
+  background: var(--selected);
+  color: var(--violet);
+}
+.menu-label {
+  font-size: var(--type-meta);
+  color: var(--muted);
+  letter-spacing: 1px;
+  padding: 9px 10px 4px;
+}
+.menu-divider {
+  height: 1px;
+  background: var(--selected);
+  margin: 4px;
+}
+.avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: var(--type-micro);
+  font-weight: 650;
+  letter-spacing: 0.3px;
+}
+.avatar.large {
+  width: 36px;
+  height: 36px;
+  font-size: var(--type-body);
+}
+.avatar-stack {
+  display: flex;
+  gap: 4px;
+}
+.dot-separator {
+  padding: 0 8px;
+  color: var(--muted);
+}
+.spin {
+  animation: rotate 1s linear infinite;
+}
+.loading-state {
+  padding: var(--inset);
+  overflow-wrap: anywhere;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--muted);
+}
+.empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  padding: 55px 20px;
+  text-align: center;
+  min-height: 270px;
+}
+.empty-icon {
+  width: 65px;
+  height: 65px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--violet);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: none;
+  margin-bottom: 21px;
+  transform: rotate(-4deg);
+}
+.empty-icon svg {
+  transform: rotate(4deg);
+}
+.empty h2 {
+  color: var(--text);
+  font-size: var(--type-subtitle);
+  letter-spacing: -0.6px;
+  margin-bottom: 10px;
+}
+.empty p {
+  font-size: var(--type-body);
+  color: var(--muted);
+  line-height: 1.9;
+  max-width: 470px;
+}
+.empty .button {
+  margin-top: 25px;
+}
+.overlay {
+  position: fixed;
+  inset: 0;
+  background: var(--scrim);
+  z-index: 40;
+  animation: appear 0.18s ease;
+}
+.modal {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 41;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: none;
+  max-width: calc(100vw - 40px);
+  max-height: calc(100dvh - 60px);
+  overflow: hidden;
+  animation: appear 0.2s ease;
+}
+.modal-close {
+  position: absolute;
+  right: 16px;
+  top: 16px;
+  z-index: 2;
+}
+.section-description {
+  color: var(--muted);
+  font-size: var(--type-body);
+  line-height: 1.85;
+  margin-bottom: 23px;
+}
+.setting-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  padding: 18px;
+  margin-bottom: 15px;
+}
+.setting-card h3 {
+  color: var(--text);
+  font-size: var(--type-body);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 12px;
+}
+.setting-card p {
+  color: var(--muted);
+  line-height: 1.8;
+  font-size: var(--type-label);
+  margin: 7px 0 13px;
+}
+.setting-card-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+  gap: 10px;
+}
+.setting-card-title h3 {
+  margin: 0;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: var(--inset) 0;
+  font-size: var(--type-body);
+  color: var(--text);
+}
+.field input,
+.field select {
+  width: 100%;
+  font-size: var(--type-body);
+}
+.field small,
+.field-help {
+  color: var(--muted);
+  font-size: var(--type-meta);
+  line-height: 1.7;
+}
+.button-row {
+  margin-top: 12px;
+}
+.coverage {
+  font-size: var(--type-meta);
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  padding: 12px;
+  margin-bottom: 20px;
+}
+.coverage p {
+  font-size: var(--type-meta);
+  line-height: 1.7;
+}
+button,
+input,
+select,
+textarea,
+kbd,
+[role="menuitem"],
+.object-link,
+.tag,
+.badge,
+.avatar,
+.count {
+  border-radius: var(--corner-control);
+}
+:is(
+  .work-card,
+  .board-column,
+  .chart-panel,
+  .release-card,
+  .setting-card,
+  .metrics,
+  .graph-canvas,
+  .view-tabs,
+  .table-wrap,
+  .menu,
+  .modal
+) {
+  border-radius: var(--corner-panel);
+}
+.avatar {
+  width: 2em;
+  height: 2em;
+  border: 1px solid var(--line);
+  background: var(--raised);
+  color: var(--text);
+}
+.button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+.button.primary:hover:not(:disabled) {
+  background: var(--accent);
+  border-color: var(--text);
+}
+.setting-card,
+.release-card,
+.relationship {
+  border-left: 2px solid var(--line);
+}
+.overlay {
+  backdrop-filter: none;
+}
+@media (max-width: 760px) {
+  .empty h2 {
+    font-size: var(--type-section);
+  }
+  .empty p {
+    font-size: var(--type-label);
+  }
+  .empty {
+    padding: 35px 13px;
+  }
+}

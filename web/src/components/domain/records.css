@@ -1,0 +1,218 @@
+.muted {
+  color: var(--muted);
+}
+.small {
+  font-size: var(--type-label);
+}
+.purple {
+  color: var(--violet);
+}
+.amber {
+  color: var(--amber) !important;
+}
+.blue {
+  color: var(--blue) !important;
+}
+.rose {
+  color: var(--red) !important;
+}
+.green {
+  color: var(--muted) !important;
+}
+.error {
+  color: var(--red);
+  font-size: var(--type-body);
+  overflow-wrap: anywhere;
+}
+.is-favorite {
+  color: var(--amber) !important;
+}
+.count {
+  padding: 2px 6px;
+  background: var(--selected);
+  color: var(--muted);
+  font-size: var(--type-meta);
+}
+.badge,
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--type-meta);
+  font-weight: 500;
+  color: var(--muted);
+  padding: 3px 7px;
+  background: var(--selected);
+  border: 1px solid var(--line);
+}
+.badge.green {
+  background: var(--selected);
+  border-color: var(--line);
+}
+.badge.rose {
+  background: var(--selected);
+  border-color: var(--line);
+}
+.badge.amber,
+.tag.amber {
+  background: var(--selected);
+  border-color: var(--line);
+}
+.badge {
+  white-space: nowrap;
+}
+.ci-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--type-meta);
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ci-label > span {
+  width: 4px;
+  height: 4px;
+  background: currentColor;
+  flex-shrink: 0;
+}
+.ci-label.success {
+  color: var(--muted);
+}
+.ci-label.failure {
+  color: var(--red);
+}
+.stage-Backlog {
+  color: var(--muted);
+}
+.stage-Ready {
+  color: var(--blue);
+}
+.stage-InProgress {
+  color: var(--amber);
+}
+.stage-Review {
+  color: var(--violet);
+}
+.stage-Done {
+  color: var(--green);
+}
+.ci-label.success,
+.green {
+  color: var(--green) !important;
+}
+.ci-label.failure,
+.rose {
+  color: var(--red) !important;
+}
+.ci-label.pending {
+  color: var(--amber);
+}
+.status-chip {
+  --tone: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  width: fit-content;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-size: var(--type-meta);
+  line-height: 1.4;
+  color: var(--tone);
+  border: 1px solid color-mix(in srgb, var(--tone) 40%, var(--line));
+  background: color-mix(in srgb, var(--tone) 8%, var(--panel));
+  border-radius: var(--corner-control);
+  padding: 0.18em 0.55em;
+}
+.status-chip.compact {
+  background: none;
+  border: 0;
+  padding: 0;
+}
+.status-chip > svg {
+  flex: none;
+  width: 1.1em;
+  height: 1.1em;
+}
+.status-chip > small {
+  color: var(--muted);
+  font-size: inherit;
+}
+.tone-ready {
+  --tone: var(--blue);
+}
+.tone-active,
+.tone-warning {
+  --tone: var(--amber);
+}
+.tone-review {
+  --tone: var(--violet);
+}
+.tone-good {
+  --tone: var(--green);
+}
+.tone-bad {
+  --tone: var(--red);
+}
+/* Compact object references, distinct from passive badges and command buttons. */
+:is(
+  a.object-link,
+  button.card-title,
+  button.scope-link,
+  button.table-child,
+  .card-children button,
+  .relationship button,
+  button.relationship,
+  .workspace-breadcrumbs button,
+  .rich-text a
+) {
+  display: inline-flex;
+  align-items: baseline;
+  width: fit-content;
+  min-width: 0;
+  max-width: 100%;
+  gap: 0.38em;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  vertical-align: baseline;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+  text-decoration: underline solid var(--muted) 1px;
+  text-underline-offset: 0.16em;
+
+  &:is(:hover, :focus-visible) {
+    color: var(--accent);
+    text-decoration-color: currentColor;
+  }
+  &:focus-visible {
+    outline-offset: 2px;
+  }
+}
+.object-link > svg {
+  align-self: center;
+  color: var(--muted);
+}
+.object-link > span {
+  min-width: 0;
+}
+:is(h1, h2) > .object-link {
+  align-items: center;
+}
+:is(h1, h2) > .object-link > svg {
+  width: 0.68em;
+  height: 0.68em;
+}
+.evidence-notice {
+  margin: 0.6rem 0;
+  padding: 0.65rem 0.85rem;
+  background: var(--panel);
+  border-left: 3px solid currentColor;
+  font-size: var(--type-label);
+  overflow-wrap: anywhere;
+}

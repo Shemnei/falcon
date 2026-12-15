@@ -1,9 +1,10 @@
+import type { UpdateDraft } from "./useSettingsDraft";
 import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, Search } from "lucide-react";
-import type { Discovery, Draft, Provider, SyncJob } from "../types";
+import type { Discovery, Draft, Provider, ScopeStatus } from "../types";
 import { request } from "../api";
-import { Spinner } from "../ui";
-import { Field, type UpdateDraft } from "./Settings";
+import { Spinner } from "../components/primitives/controls";
+import { Field } from "./Fields";
 import Scopes from "./Scopes";
 import Credentials from "./Credentials";
 
@@ -26,7 +27,7 @@ export default function Sources({
   update: UpdateDraft;
   environment: Record<string, boolean>;
   applied: Draft["config"];
-  jobs: SyncJob[];
+  jobs: ScopeStatus[];
   syncing: boolean;
   refresh: (
     provider: Provider,
@@ -41,6 +42,7 @@ export default function Sources({
   const [discovered, setDiscovered] = useState<Discovery | null>(null);
   const [picking, setPicking] = useState(false);
   const [scanError, setScanError] = useState("");
+  const [editing, setEditing] = useState(false);
   const noun =
     provider === "GitHub"
       ? "repositories"
@@ -59,7 +61,7 @@ export default function Sources({
             config.jira?.token_env,
           ])
         : config.linear?.token_env;
-  useEffect(() => {
+  const resetConnection = () => {
     controller.current?.abort();
     setDiscovered(null);
     setPicking(false);
@@ -67,6 +69,9 @@ export default function Sources({
     setStatus("");
     setError("");
     setBusy("");
+  };
+  useEffect(() => {
+    resetConnection();
     return () => controller.current?.abort();
   }, [connection]);
   const run = async (operation: "Check" | "Scopes", cursor?: string) => {
@@ -74,6 +79,7 @@ export default function Sources({
     const abort = new AbortController();
     controller.current = abort;
     setBusy(operation);
+    setStatus("");
     setError("");
     try {
       if (operation === "Scopes") setScanError("");
@@ -134,7 +140,7 @@ export default function Sources({
       else if (d.config.linear) d.config.linear.teams = values;
     });
   useEffect(() => {
-    if (!scan || !enabled) return;
+    if (!scan || !enabled || demo) return;
     setPicking(true);
     void run("Scopes");
   }, [scan]);
@@ -146,26 +152,44 @@ export default function Sources({
       : "Availability is checked when you test the connection.";
   return (
     <>
-      <p className="section-description">
-        {provider === "GitHub"
-          ? "Bring pull requests, CI checks, releases, and security alerts into your workspace."
-          : provider === "Jira"
-            ? "Connect your Jira Cloud instance and choose the projects you work in."
-            : "Bring your Linear issues and team workflows into one focused view."}
-      </p>
-      <div className="setting-card">
+      <div className="setting-card source-connection">
         <div className="setting-card-title">
           <h3 data-setting="connection" tabIndex={-1}>
-            Connection
+            {provider === "GitHub"
+              ? "GitHub CLI"
+              : provider === "Jira"
+                ? config.jira?.base_url || "Jira Cloud"
+                : "Linear API"}
+            <span className="connection-state">
+              {demo
+                ? "Demo"
+                : !enabled
+                  ? "Disabled"
+                  : error
+                    ? "Check failed"
+                    : status
+                      ? "Verified"
+                      : "Not checked"}
+            </span>
           </h3>
-          {provider === "GitHub" ? (
-            <span className="badge">GitHub CLI</span>
-          ) : (
+          {enabled && !demo && (
+            <button
+              className="button"
+              disabled={!!busy}
+              onClick={() => run("Check")}
+              data-setting="check"
+            >
+              {busy === "Check" ? <Spinner /> : <CheckCircle2 size={14} />}{" "}
+              Check connection
+            </button>
+          )}
+          {provider !== "GitHub" && (
             <label className="switch-label">
               <input
                 type="checkbox"
                 checked={enabled}
-                onChange={(e) =>
+                onChange={(e) => {
+                  setEditing(e.target.checked);
                   update((d) => {
                     if (provider === "Jira")
                       d.config.jira = e.target.checked
@@ -180,108 +204,110 @@ export default function Sources({
                       d.config.linear = e.target.checked
                         ? { teams: [], token_env: "LINEAR_API_KEY" }
                         : null;
-                  })
-                }
+                  });
+                }}
               />
               Enabled
             </label>
           )}
         </div>
-        {provider === "GitHub" ? (
-          <>
+        {demo ? (
+          <p>Demo workspace · live connections are disabled.</p>
+        ) : provider === "GitHub" ? (
+          <p>
+            Uses the account signed in with <code>gh</code> on this device.
+          </p>
+        ) : enabled ? (
+          <details
+            open={editing}
+            onToggle={(e) => setEditing(e.currentTarget.open)}
+          >
+            <summary>Edit connection</summary>
             <p>
-              Falcon uses your existing <code>gh</code> authentication. No token
-              to copy, no credentials in the browser.
+              Credential changes take effect immediately. Apply changes to save
+              workspace settings.
             </p>
-          </>
-        ) : enabled && provider === "Jira" && config.jira ? (
-          <>
-            <Field label="Instance URL">
-              <input
-                placeholder="https://company.atlassian.net"
-                value={config.jira.base_url}
-                data-setting="instance"
-                onChange={(e) =>
-                  update((d) => {
-                    d.config.jira!.base_url = e.target.value;
-                  })
-                }
-              />
-            </Field>
-            <Credentials
-              key={config.jira.base_url}
-              provider="Jira"
-              site={config.jira.base_url}
-              demo={demo}
-            />
-            <details>
-              <summary>Use environment variables</summary>
-              <Field
-                label="Email environment variable"
-                help={envHelp(config.jira.email_env)}
-              >
-                <input
-                  value={config.jira.email_env}
-                  onChange={(e) =>
-                    update((d) => {
-                      d.config.jira!.email_env = e.target.value;
-                    })
-                  }
+            {provider === "Jira" && config.jira ? (
+              <>
+                <Field label="Instance URL">
+                  <input
+                    placeholder="https://company.atlassian.net"
+                    value={config.jira.base_url}
+                    data-setting="instance"
+                    onChange={(e) =>
+                      update((d) => {
+                        d.config.jira!.base_url = e.target.value;
+                      })
+                    }
+                  />
+                </Field>
+                <Credentials
+                  key={config.jira.base_url}
+                  provider="Jira"
+                  onChange={resetConnection}
+                  site={config.jira.base_url}
                 />
-              </Field>
-              <Field
-                label="API token environment variable"
-                help={envHelp(config.jira.token_env)}
-              >
-                <input
-                  value={config.jira.token_env}
-                  onChange={(e) =>
-                    update((d) => {
-                      d.config.jira!.token_env = e.target.value;
-                    })
-                  }
+                <details>
+                  <summary>Use environment variables</summary>
+                  <Field
+                    label="Email environment variable"
+                    help={envHelp(config.jira.email_env)}
+                  >
+                    <input
+                      value={config.jira.email_env}
+                      onChange={(e) =>
+                        update((d) => {
+                          d.config.jira!.email_env = e.target.value;
+                        })
+                      }
+                    />
+                  </Field>
+                  <Field
+                    label="API token environment variable"
+                    help={envHelp(config.jira.token_env)}
+                  >
+                    <input
+                      value={config.jira.token_env}
+                      onChange={(e) =>
+                        update((d) => {
+                          d.config.jira!.token_env = e.target.value;
+                        })
+                      }
+                    />
+                  </Field>
+                </details>
+              </>
+            ) : config.linear ? (
+              <>
+                <Credentials
+                  provider="Linear"
+                  site=""
+                  onChange={resetConnection}
                 />
-              </Field>
-            </details>
-          </>
-        ) : enabled && config.linear ? (
-          <>
-            <Credentials provider="Linear" site="" demo={demo} />
-            <details>
-              <summary>Use environment variables</summary>
-              <Field
-                label="API key environment variable"
-                help={envHelp(config.linear.token_env)}
-              >
-                <input
-                  value={config.linear.token_env}
-                  onChange={(e) =>
-                    update((d) => {
-                      d.config.linear!.token_env = e.target.value;
-                    })
-                  }
-                />
-              </Field>
-            </details>
-          </>
+                <details>
+                  <summary>Use environment variables</summary>
+                  <Field
+                    label="API key environment variable"
+                    help={envHelp(config.linear.token_env)}
+                  >
+                    <input
+                      value={config.linear.token_env}
+                      onChange={(e) =>
+                        update((d) => {
+                          d.config.linear!.token_env = e.target.value;
+                        })
+                      }
+                    />
+                  </Field>
+                </details>
+              </>
+            ) : null}
+          </details>
         ) : (
           <p>Enable this source to configure a connection.</p>
         )}
-        {enabled && (
-          <div className="button-row">
-            <button
-              className="button"
-              disabled={!!busy}
-              onClick={() => run("Check")}
-              data-setting="check"
-            >
-              {busy === "Check" ? <Spinner /> : <CheckCircle2 size={14} />}{" "}
-              Check connection
-            </button>
-          </div>
-        )}
         {status && (
-          <p className="success-message">
+          <p className="success-message" role="status">
             <CheckCircle2 size={14} />
             {status}
           </p>
@@ -312,7 +338,7 @@ export default function Sources({
             <div className="scope-discovery">
               <button
                 className="button"
-                disabled={!!busy}
+                disabled={!!busy || demo}
                 onClick={() =>
                   run(
                     "Scopes",
@@ -342,7 +368,7 @@ export default function Sources({
           values={values}
           change={setValues}
           jobs={jobs}
-          syncing={syncing}
+          syncing={syncing || demo}
           refresh={refresh}
         />
       )}

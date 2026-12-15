@@ -1,29 +1,21 @@
-import { useState } from "react";
-import Table from "../Table";
+import { DataTable, useColumns } from "../components/collection/DataTable";
+import { Pagination, pageNumber } from "../components/collection/Pagination";
+import { currentParams, patchRoute, itemRoute } from "../navigation";
+import { ObjectRecord } from "../components/collection/Record";
 import { MarkerType, Position } from "@xyflow/react";
 import GraphCanvas from "../GraphCanvas";
 import CollectionToolbar, {
   facetToken,
   normalizedToken,
-} from "../CollectionToolbar";
-import { queryTokens } from "./SearchFilter";
+} from "../components/collection/CollectionToolbar";
+import { queryTokens } from "../components/collection/SearchFilter";
 import { stageName } from "../types";
 import { Link2, GitMerge, Waypoints } from "lucide-react";
-import { request } from "../api";
-import { StatusChip } from "../StatusChip";
+import { useEvidence } from "./evidence";
+import { StatusChip } from "../components/domain/StatusChip";
 import { scopeHref, nodeId, deploymentId } from "../objectLinks";
-import { useResource } from "../useResource";
-import { LoadError } from "../ui";
-import type { AppState, Deployment, Edge, View } from "../types";
-
-type Result = Pick<Edge, "from" | "to"> & {
-  condition: string | null;
-  met: boolean;
-  deployment: Pick<
-    Deployment,
-    "id" | "environment" | "sha" | "reference" | "created_at"
-  > | null;
-};
+import { ResourceStatus } from "../components/primitives/ResourceStatus";
+import type { AppState, Snapshot, Edge } from "../types";
 const keyOf = (edge: { from: string; to: string; condition?: string | null }) =>
   JSON.stringify([edge.from, edge.to, edge.condition || null]);
 
@@ -56,6 +48,7 @@ export default function Relationships({
   id,
   data,
   historical,
+  initial,
   fullPage,
   params,
   open,
@@ -63,33 +56,38 @@ export default function Relationships({
   id: string;
   data: AppState;
   historical: boolean;
+  initial: Snapshot;
   fullPage: boolean;
   params?: URLSearchParams;
   open: (id: string) => void;
 }) {
-  const [view, setView] = useState<View>(fullPage ? "Graph" : "List");
-  const [query, setQuery] = useState(params ? "type:Dependency" : "");
-  const [grouping, setGrouping] = useState("Relationship");
-  const [sort, setSort] = useState("Recently updated");
-  const [expanded, setExpanded] = useState(
-    () => new Set([id, ...(params?.getAll("expand") ?? [])]),
+  const route = currentParams();
+  const view = route.get("rel.view") || (fullPage ? "Graph" : "List");
+  const query = route.get("rel.q") ?? (params ? "type:Dependency" : "");
+  const grouping = route.get("rel.group") || "Relationship",
+    sort = route.get("rel.sort") || "Recently updated";
+  const setQuery = (q: string) =>
+    patchRoute({ "rel.q": q || (params ? " " : ""), "rel.page": "" }, true);
+  const expanded = new Set([
+    id,
+    ...(params?.getAll("expand") ?? []),
+    ...(route.get("rel.expand") || "")
+      .split(",")
+      .filter(Boolean)
+      .map(decodeURIComponent),
+  ]);
+  const inspected = route.get("rel.edge");
+  const inspectedNode = route.get("rel.node");
+  const inspect = (key: string) =>
+    patchRoute({ "rel.edge": key, "rel.node": "" });
+  const resource = useEvidence(
+    data,
+    !historical && expanded.size > 1 ? [...expanded] : [],
+    false,
   );
-  const [inspected, inspect] = useState<string | null>(null);
-  const snapshot = data.data.snapshot;
+  const snapshot = resource.data ?? initial;
   const edges = snapshot.edges;
-  const resource = useResource(
-    !historical &&
-      edges.some(
-        (e) =>
-          e.relation === "DependsOn" &&
-          (expanded.has(e.from) || expanded.has(e.to)),
-      )
-      ? "dependency-graph"
-      : null,
-    `${data.data.epoch}:${data.data.revision}`,
-    (signal) => request<Result[]>("dependency-graph", undefined, "GET", signal),
-  );
-  const results = new Map(resource.data?.map((e) => [keyOf(e), e]));
+  const results = new Map(snapshot.results?.map((e) => [keyOf(e), e]));
   const items = new Map(snapshot.items.map((item) => [item.id, item]));
   const title = (key: string) => items.get(key)?.key ?? key;
   const adjacent = new Map<string, Edge[]>();
@@ -174,7 +172,7 @@ export default function Relationships({
         : grouping === "Scope"
           ? fields(e).scope
           : "All connections";
-  const links = rows
+  const matches = rows
     .filter(({ edge, fields: f }) => {
       const text = [
         edge.evidence,
@@ -203,10 +201,30 @@ export default function Relationships({
             (Date.parse(b.item?.updated_at || "") || 0)) *
             (sort === "Oldest update" ? 1 : -1) || name;
     });
+  const page = Math.min(
+    pageNumber(route.get("rel.page")),
+    Math.max(0, Math.ceil(matches.length / 50) - 1),
+  );
+  const links = matches.slice(page * 50, page * 50 + 50);
   const visible = new Set([
     id,
     ...links.flatMap(({ edge }) => [edge.from, edge.to]),
   ]);
+  const expand = (key: string) =>
+    patchRoute({
+      "rel.expand": [...new Set([...expanded, key])]
+        .map(encodeURIComponent)
+        .join(","),
+      "rel.edge": "",
+      "rel.node": key,
+    });
+  const itemHref = (key: string) =>
+    "#" +
+    itemRoute(
+      historical
+        ? { context: "history", params: route, id: key, full: true }
+        : { context: "current", id: key },
+    );
   const positions = new Map<number, number>();
   const nodes = [...visible].map((key) => {
     const col = depths.get(key)!;
@@ -220,6 +238,15 @@ export default function Relationships({
       targetPosition: Position.Left,
       style: { width: 240 },
       data: {
+        target: {
+          id: key,
+          identifier: title(key),
+          selected: inspectedNode === key,
+          inspect: () => expand(key),
+          dismiss: () => inspect(""),
+          href: itemHref(key),
+          source: item?.url,
+        },
         label: (
           <div className="graph-node">
             {key === id && <small>Current item</small>}
@@ -238,11 +265,15 @@ export default function Relationships({
       },
     };
   });
-  const expand = (key: string) =>
-    setExpanded((prev) => new Set([...prev, key]));
   const itemLink = (key: string) =>
     items.has(key) ? (
-      <button className="table-title" onClick={() => open(key)}>
+      <button
+        className="table-title"
+        onClick={(e) => {
+          e.stopPropagation();
+          open(key);
+        }}
+      >
         {title(key)} · {items.get(key)!.title}
       </button>
     ) : (
@@ -309,12 +340,38 @@ export default function Relationships({
     </details>
   );
   const selected = links.find((l) => l.key === inspected)?.edge;
+  const columns = useColumns<(typeof rows)[number]>("relationships", [
+    { id: "relation", label: "Relationship", cell: (r) => mark(r.edge) },
+    { id: "work", label: "Work item", cell: (r) => summary(r.edge) },
+    {
+      id: "evidence",
+      label: "Condition / evidence",
+      cell: (r) => details(r.edge),
+    },
+  ]);
+  const record = ({ key, edge }: { key: string; edge: Edge }) => {
+    const target = otherId(edge);
+    return {
+      id: key,
+      identifier: title(target),
+      href: itemHref(target),
+      selected: key === inspected || (!inspected && target === inspectedNode),
+      dismiss: () => inspect(""),
+      inspect: () => open(target),
+      source: items.get(target)?.url,
+    };
+  };
   if (!candidates.length)
     return <p className="muted">No relationships recorded for this item.</p>;
   return (
     <section className="dependency-views">
       <CollectionToolbar
-        view={{ label: "Relationship view", view, change: setView }}
+        display={view === "List" && columns.menu}
+        view={{
+          label: "Relationship view",
+          view: view === "Graph" || view === "Kanban" ? view : "List",
+          change: (v) => patchRoute({ "rel.view": v }),
+        }}
         search={{
           value: query,
           change: setQuery,
@@ -340,21 +397,26 @@ export default function Relationships({
         group={{
           label: "Relationship grouping",
           value: grouping,
-          change: setGrouping,
+          change: (v) => patchRoute({ "rel.group": v, "rel.page": "" }),
           options: options(["Relationship", "Stage", "Scope", "None"]),
         }}
         sort={{
           label: "Relationship ordering",
           value: sort,
-          change: setSort,
+          change: (v) => patchRoute({ "rel.sort": v, "rel.page": "" }),
           options: options(["Recently updated", "Oldest update", "Title"]),
         }}
       />
-      {resource.error && (
-        <LoadError error={resource.error} retry={resource.retry} />
+      {snapshot.truncated && (
+        <p role="status" className="coverage">
+          Showing the first 1,000 relationships. Open a linked item to explore
+          further.
+        </p>
       )}
-      {!links.length ? (
-        <p>
+      <ResourceStatus resource={resource} label="relationships" />
+      {!links.length &&
+      (resource.error || resource.loading) ? null : !links.length ? (
+        <p role="status">
           No matching relationships.{" "}
           <button className="table-title" onClick={() => setQuery("")}>
             Clear filters
@@ -378,10 +440,6 @@ export default function Relationships({
                   stroke: relations[edge.relation].color,
                 },
               }))}
-              select={(key) => {
-                expand(key);
-                inspect(null);
-              }}
               inspectEdge={inspect}
               legend="Item relationships"
             />
@@ -391,7 +449,15 @@ export default function Relationships({
               <span key={k}>{badge(k, relations[k].forward)}</span>
             ))}
           </div>
-          {selected ? (
+          {inspectedNode && visible.has(inspectedNode) ? (
+            <div className="dependency-inspector">
+              {itemLink(inspectedNode)}
+              <p>
+                {items.get(inspectedNode)?.source_status} ·{" "}
+                {adjacent.get(inspectedNode)?.length ?? 0} connections
+              </p>
+            </div>
+          ) : selected ? (
             <div className="dependency-inspector">
               <strong>
                 {title(selected.from)} · {relations[selected.relation].forward}{" "}
@@ -408,41 +474,14 @@ export default function Relationships({
           )}
         </>
       ) : view === "List" ? (
-        <div>
-          <Table
-            className="work-table"
-            aria-label="Relationships"
-            controls={false}
-          >
-            <thead>
-              <tr>
-                <th>Relationship</th>
-                <th>Work item</th>
-                <th>Condition / evidence</th>
-              </tr>
-            </thead>
-            {[...new Set(links.map((l) => bucket(l.edge)))].map((name) => (
-              <tbody key={name}>
-                {grouping !== "None" && (
-                  <tr>
-                    <th colSpan={3} scope="rowgroup">
-                      {name}
-                    </th>
-                  </tr>
-                )}
-                {links
-                  .filter((l) => bucket(l.edge) === name)
-                  .map(({ edge, key }) => (
-                    <tr key={key}>
-                      <td>{mark(edge)}</td>
-                      <td>{summary(edge)}</td>
-                      <td>{details(edge)}</td>
-                    </tr>
-                  ))}
-              </tbody>
-            ))}
-          </Table>
-        </div>
+        <DataTable
+          label="Relationships"
+          className="work-table"
+          columns={columns}
+          rows={links}
+          group={grouping === "None" ? undefined : (r) => bucket(r.edge)}
+          record={record}
+        />
       ) : (
         <div className="board dependency-board">
           {[...new Set(links.map(({ edge }) => bucket(edge)))].map((name) => {
@@ -455,17 +494,28 @@ export default function Relationships({
                     <span className="column-count">{members.length}</span>
                   </div>
                   {members.map(({ key, edge }) => (
-                    <article key={key} className="work-card">
-                      {mark(edge)}
-                      {summary(edge)}
-                      {details(edge)}
-                    </article>
+                    <ObjectRecord key={key} target={record({ key, edge })}>
+                      <article className="work-card">
+                        {mark(edge)}
+                        {summary(edge)}
+                        {details(edge)}
+                      </article>
+                    </ObjectRecord>
                   ))}
                 </section>
               )
             );
           })}
         </div>
+      )}
+      {matches.length > 50 && (
+        <Pagination
+          label="relationships"
+          unit="links"
+          total={matches.length}
+          page={page}
+          change={(p) => patchRoute({ "rel.page": String(p) })}
+        />
       )}
     </section>
   );

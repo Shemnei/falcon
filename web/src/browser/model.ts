@@ -2,10 +2,15 @@ import type {
   AppState,
   DeliveryReport,
   EvidenceState,
-  Item,
+  Snapshot,
+  ScopeCounts,
   ReleaseReport,
+  Deployment,
+  Dependency,
+  Provider,
 } from "../types";
 import { evidenceLabel } from "../delivery/EvidenceStatus";
+import { ciLabel } from "../components/domain/StatusChip";
 import {
   nodeId as id,
   releaseId as releaseKey,
@@ -48,6 +53,12 @@ export interface BrowserNode {
     | { type: "browse" }
     | { type: "detail" };
   repository?: string;
+  source?: Provider;
+  report?: DeliveryReport;
+  entry?: ReleaseReport;
+  deployment?: Deployment;
+  dependency?: Dependency;
+  advisoryIndex?: number;
   url?: string;
 }
 const fact = (
@@ -57,36 +68,79 @@ const fact = (
   linkKind?: "release" | "commit",
 ) => ({ label, value, href, linkKind });
 
-/** Presentation tree over the canonical cached work and server delivery reports. */
-export function browserTree(data: AppState, reports: DeliveryReport[]) {
-  const nodes = new Map<string, BrowserNode>();
-  const byId = new Map(data.data.snapshot.items.map((item) => [item.id, item]));
-  const byScope = new Map<string, Item[]>();
-  const byRepo = new Map(reports.map((report) => [report.name, report]));
-  const implementations = new Map<string, string[]>();
-  for (const item of data.data.snapshot.items) {
-    const key = `${item.source}:${item.scope}`;
-    const items = byScope.get(key) || [];
-    items.push(item);
-    byScope.set(key, items);
+function dependencyNode(
+  report: DeliveryReport,
+  entry: ReleaseReport,
+  dependency: Dependency,
+): BrowserNode {
+  const { name: scope } = report;
+  const { release } = entry;
+  const upcoming = entry === report.upcoming;
+  const collection = report.components[upcoming ? "upcoming" : "releases"];
+  return {
+    id: dependencyId(releaseKey(scope, release.tag, upcoming), dependency),
+    target: { type: "detail" },
+    title: dependency.name,
+    subtitle: `${dependency.ecosystem} · ${dependency.version}${availability(collection, release.inventory.status)}`,
+    kind: "Dependency",
+    repository: scope,
+    report,
+    entry,
+    dependency,
+    group: dependency.resolved
+      ? "Resolved dependencies"
+      : "Unresolved dependencies",
+    children: [],
+    facts: [
+      fact("Release evidence", evidenceLabel(collection)),
+      fact("Inventory status", evidenceLabel(release.inventory.status)),
+      fact(
+        "Inventory commit",
+        release.inventory.value.commit || "Unknown",
+        commitHref(scope, release.inventory.value.commit),
+        "commit",
+      ),
+      fact("Version", dependency.version),
+      fact("Ecosystem", dependency.ecosystem),
+      fact("Evidence", dependency.evidence),
+      fact("Resolution", dependency.resolved ? "Resolved" : "Unresolved"),
+    ],
+  };
+}
+
+export function findDependency(report: DeliveryReport, id: string) {
+  for (const entry of [report.upcoming, ...report.releases]) {
+    if (!entry) continue;
+    const key = releaseKey(
+      report.name,
+      entry.release.tag,
+      entry === report.upcoming,
+    );
+    const dependency = entry.release.inventory.value.dependencies.find(
+      (d) => dependencyId(key, d) === id,
+    );
+    if (dependency) return dependencyNode(report, entry, dependency);
   }
-  for (const edge of data.data.snapshot.edges)
-    if (edge.relation === "Implements") {
-      for (const [from, to] of [
-        [edge.from, edge.to],
-        [edge.to, edge.from],
-      ]) {
-        if (!byId.has(to)) continue;
-        const links = implementations.get(from) || [];
-        links.push(to);
-        implementations.set(from, links);
-      }
-    }
+}
+
+/** Presentation tree over the canonical cached work and server delivery reports. */
+export function browserTree(
+  data: AppState,
+  reports: DeliveryReport[],
+  counts: ScopeCounts[] = [],
+  evidence?: Snapshot,
+) {
+  const nodes = new Map<string, BrowserNode>();
+  // Global search indexes work directly, without a second copy of every work node.
+  const workItems = evidence?.items ?? [];
+  const byId = new Map(workItems.map((item) => [item.id, item]));
+  const byScope = new Map(counts.map((c) => [`${c.source}:${c.scope}`, c]));
+  const byRepo = new Map(reports.map((report) => [report.name, report]));
   const add = (node: BrowserNode) => {
     nodes.set(node.id, node);
     return node.id;
   };
-  const work = (item: Item) =>
+  const work = (item: Snapshot["items"][number]) =>
     add({
       id: id("work", item.id),
       title: item.title,
@@ -98,7 +152,7 @@ export function browserTree(data: AppState, reports: DeliveryReport[]) {
       facts: [
         fact("Status", item.source_status),
         fact("People", item.people.join(", ") || "Unassigned"),
-        fact("CI", item.ci || "Unknown"),
+        fact("CI", item.ci ? ciLabel(item.ci) : "Unknown"),
         fact(
           "Updated",
           item.updated_at
@@ -107,7 +161,7 @@ export function browserTree(data: AppState, reports: DeliveryReport[]) {
         ),
       ],
     });
-  data.data.snapshot.items.forEach(work);
+  workItems.forEach(work);
   const roots: string[] = [];
   for (const source of ["GitHub", "Jira", "Linear"] as const) {
     const scopes =
@@ -116,9 +170,7 @@ export function browserTree(data: AppState, reports: DeliveryReport[]) {
         : source === "Jira"
           ? (data.settings.config.jira?.projects ?? [])
           : (data.settings.config.linear?.teams ?? []);
-    const items = data.data.snapshot.items.filter(
-      (item) => item.source === source,
-    );
+    const items = counts.filter((c) => c.source === source);
     const scopeKind =
       source === "GitHub"
         ? "Repository"
@@ -127,59 +179,27 @@ export function browserTree(data: AppState, reports: DeliveryReport[]) {
           : "Team";
     const children: string[] = [];
     for (const scope of scopes) {
-      const scoped = byScope.get(`${source}:${scope}`) || [];
+      const scoped = byScope.get(`${source}:${scope}`);
       const report = source === "GitHub" ? byRepo.get(scope) : undefined;
-      const scopeChildren = scoped.map((item) => id("work", item.id));
+      const scopeChildren: string[] = [];
       const releaseNode = (entry: ReleaseReport, upcoming: boolean) => {
         const release = entry.release;
+        const membership = entry.investigation.membership_status;
         const collection =
           report!.components[upcoming ? "upcoming" : "releases"];
         const warning = availability(
           collection,
           release.resolved_commit.status,
           release.inventory.status,
-          release.pull_requests.status,
+          membership,
         );
         const releaseId = releaseKey(scope, release.tag, upcoming);
-        const included = release.pull_requests.value.flatMap((key) => {
-          const item = byId.get(key);
-          if (!item) return [];
-          const linked = implementations.get(key) || [];
-          return [id("work", key), ...linked.map((key) => id("work", key))];
-        });
+        const { prs, tickets, coverage, gaps } = entry.investigation;
+        const included = [...(prs ?? []), ...tickets]
+          .filter((key) => byId.has(key))
+          .map((key) => id("work", key));
         const dependencies = release.inventory.value.dependencies.map(
-          (dependency) =>
-            add({
-              id: dependencyId(releaseId, dependency),
-              target: { type: "detail" },
-              title: dependency.name,
-              subtitle: `${dependency.ecosystem} · ${dependency.version}${availability(collection, release.inventory.status)}`,
-              kind: "Dependency",
-              group: dependency.resolved
-                ? "Resolved dependencies"
-                : "Unresolved dependencies",
-              children: [],
-              facts: [
-                fact("Release evidence", evidenceLabel(collection)),
-                fact(
-                  "Inventory status",
-                  evidenceLabel(release.inventory.status),
-                ),
-                fact(
-                  "Inventory commit",
-                  release.inventory.value.commit || "Unknown",
-                  commitHref(scope, release.inventory.value.commit),
-                  "commit",
-                ),
-                fact("Version", dependency.version),
-                fact("Ecosystem", dependency.ecosystem),
-                fact("Evidence", dependency.evidence),
-                fact(
-                  "Resolution",
-                  dependency.resolved ? "Resolved" : "Unresolved",
-                ),
-              ],
-            }),
+          (dependency) => add(dependencyNode(report!, entry, dependency)),
         );
         return add({
           id: releaseId,
@@ -188,6 +208,8 @@ export function browserTree(data: AppState, reports: DeliveryReport[]) {
             (upcoming ? "Upcoming branch candidate" : "Published release") +
             warning,
           kind: "Release",
+          report,
+          entry,
           target: { type: "browse" },
           group: upcoming ? "Upcoming" : "Releases",
           children: [...new Set([...included, ...dependencies])],
@@ -199,11 +221,8 @@ export function browserTree(data: AppState, reports: DeliveryReport[]) {
               "Commit resolution",
               evidenceLabel(release.resolved_commit.status),
             ),
-            fact("Included PRs", release.pull_requests.value.length),
-            fact(
-              "Included work status",
-              evidenceLabel(release.pull_requests.status),
-            ),
+            fact("Included PRs", prs?.length ?? "Unknown"),
+            fact("Included work status", evidenceLabel(membership)),
             fact("Inventory status", evidenceLabel(release.inventory.status)),
             fact("Dependencies", release.inventory.value.dependencies.length),
             fact(
@@ -226,9 +245,14 @@ export function browserTree(data: AppState, reports: DeliveryReport[]) {
             ),
             fact(
               "Affected alerts",
-              entry.exposure.filter((e) => e === "Affected").length,
+              coverage.advisories.state === "Fresh"
+                ? coverage.affected
+                : "Unknown",
             ),
-            fact("Coverage", release.notes.join(" · ") || "Fetched evidence"),
+            fact(
+              "Coverage",
+              [...gaps, ...release.notes].join(" · ") || "Fetched evidence",
+            ),
           ],
         });
       };
@@ -248,26 +272,29 @@ export function browserTree(data: AppState, reports: DeliveryReport[]) {
           const latest = deployments[0];
           const history = deployments.map((deployment) => {
             const matching = report.releases.find(
-              (r) =>
-                r.release.inventory.status.state === "Fresh" &&
-                r.release.inventory.value.commit === deployment.sha,
+              (r) => r.release.tag === deployment.release_tag,
             );
             return add({
               // Old persisted observations lack source IDs. Their immutable fields
               // provide a stable identity until the next source refresh.
               id: deploymentId(scope, deployment),
-              target: { type: matching ? "browse" : "detail" },
-              title: deployment.reference || deployment.sha.slice(0, 12),
+              target: { type: "detail" },
+              title:
+                deployment.reference ||
+                deployment.sha.slice(0, 12) ||
+                "Deployment attempt",
               kind: "Deployment",
-              group: deployment.state || "Unknown",
+              repository: scope,
+              report,
+              deployment,
+              entry: matching,
+              group: deployment.outcome,
               subtitle:
                 (deployment.created_at
                   ? new Date(deployment.created_at).toLocaleString()
                   : "Unknown date") +
                 availability(report.components.deployments),
-              children: matching
-                ? [id("release", scope, "published", matching.release.tag)]
-                : [],
+              children: [],
               url: deployment.url,
               facts: [
                 fact(
@@ -284,8 +311,10 @@ export function browserTree(data: AppState, reports: DeliveryReport[]) {
                 ),
                 fact(
                   "Release",
-                  matching?.release.tag || "No exact commit match",
-                  matching && releaseHref(scope, matching.release.tag),
+                  deployment.release_tag || "No exact commit match",
+                  deployment.release_tag
+                    ? releaseHref(scope, deployment.release_tag)
+                    : undefined,
                   "release",
                 ),
               ],
@@ -296,6 +325,7 @@ export function browserTree(data: AppState, reports: DeliveryReport[]) {
               id: id("environment", scope, environment),
               title: environment,
               kind: "Environment",
+              report,
               target: { type: "browse" },
               group: "Environments",
               subtitle:
@@ -310,7 +340,7 @@ export function browserTree(data: AppState, reports: DeliveryReport[]) {
                 ),
                 fact("Reference", latest.reference),
                 fact("State", latest.state || "Unknown"),
-                fact("Attempts", deployments.length),
+                fact("Attempts", report.environment_counts[environment]),
                 fact(
                   "Commit",
                   latest.sha.slice(0, 12),
@@ -321,7 +351,7 @@ export function browserTree(data: AppState, reports: DeliveryReport[]) {
             }),
           );
         }
-        for (const advisory of report.advisories) {
+        for (const [advisoryIndex, advisory] of report.advisories.entries()) {
           scopeChildren.push(
             add({
               id: id("advisory", scope, advisory.id, advisory.package),
@@ -329,6 +359,9 @@ export function browserTree(data: AppState, reports: DeliveryReport[]) {
               subtitle:
                 advisory.package + availability(report.components.advisories),
               kind: "Security advisory",
+              repository: scope,
+              report,
+              advisoryIndex,
               target: { type: "detail" },
               group: "Security",
               children: [],
@@ -352,6 +385,8 @@ export function browserTree(data: AppState, reports: DeliveryReport[]) {
           id: id("scope", source, scope),
           title: scope,
           kind: scopeKind,
+          source,
+          report,
           target: { type: "browse" },
           group: scopeKind === "Repository" ? "Repositories" : `${scopeKind}s`,
           subtitle:
@@ -360,12 +395,9 @@ export function browserTree(data: AppState, reports: DeliveryReport[]) {
           children: scopeChildren,
           repository: source === "GitHub" ? scope : undefined,
           facts: [
-            fact("Work items", scoped.length),
-            fact("Active", scoped.filter((i) => i.stage !== "Done").length),
-            fact(
-              "In review",
-              scoped.filter((i) => i.stage === "Review").length,
-            ),
+            fact("Work items", scoped?.total ?? 0),
+            fact("Active", scoped?.active ?? 0),
+            fact("In review", scoped?.review ?? 0),
             ...(source === "GitHub"
               ? [
                   fact(
@@ -402,14 +434,24 @@ export function browserTree(data: AppState, reports: DeliveryReport[]) {
         id: id("service", source),
         title: source,
         kind: "Service",
+        source,
         target: { type: "browse" },
         group: scopes.length ? "Connected services" : "Not configured",
         subtitle: `${source === "GitHub" ? "repositories" : `${scopeKind.toLowerCase()}s`} and source work`,
         children,
         facts: [
-          fact(`${scopeKind}s`, scopes.length),
-          fact("Work items", items.length),
-          fact("Active", items.filter((i) => i.stage !== "Done").length),
+          fact(
+            scopeKind === "Repository" ? "Repositories" : `${scopeKind}s`,
+            scopes.length,
+          ),
+          fact(
+            "Work items",
+            items.reduce((sum, c) => sum + c.total, 0),
+          ),
+          fact(
+            "Active",
+            items.reduce((sum, c) => sum + c.active, 0),
+          ),
           fact(
             "Last refresh",
             data.data.snapshot.synced_at

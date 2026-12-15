@@ -9,44 +9,247 @@ fn fresh<T: Default>(value: T) -> Evidence<T> {
 fn repository() -> Repository {
     Repository {
         name: "org/repo".into(),
-        releases: fresh(vec![Release {
-            tag: "v1".into(),
-            inventory: fresh(Inventory {
-                commit: "old-sha".into(),
-                dependencies: vec![Dependency {
-                    ecosystem: "npm".into(),
-                    name: "pkg".into(),
-                    version: "2.0.0".into(),
-                    resolved: true,
-                    evidence: "bun.lock".into(),
-                }],
-                packages: vec![],
-            }),
-            ..Default::default()
-        }]),
-        advisories: fresh(vec![Advisory {
-            id: "GHSA-test".into(),
-            package: "pkg".into(),
-            ecosystem: "npm".into(),
-            vulnerable_range: "<2.0.0".into(),
-            patched_version: None,
-            severity: "high".into(),
-            state: "open".into(),
-            url: "".into(),
-        }]),
-        deployments: fresh(vec![Deployment {
-            ancestors: vec![],
-            observed_success: true,
-            id: Some(1),
-            environment: "prod".into(),
-            sha: "old-sha".into(),
-            reference: "v1".into(),
-            state: "success".into(),
-            created_at: "first".into(),
-            url: "".into(),
-        }]),
+        releases: fresh(
+            vec![Release {
+                tag: "v1".into(),
+                inventory: fresh(Inventory {
+                    commit: "old-sha".into(),
+                    dependencies: vec![Dependency {
+                        ecosystem: "npm".into(),
+                        name: "pkg".into(),
+                        version: "2.0.0".into(),
+                        resolved: true,
+                        evidence: "bun.lock".into(),
+                    }],
+                    packages: vec![],
+                }),
+                ..Default::default()
+            }]
+            .into(),
+        ),
+        advisories: fresh(
+            vec![Advisory {
+                id: "GHSA-test".into(),
+                package: "pkg".into(),
+                ecosystem: "npm".into(),
+                vulnerable_range: "<2.0.0".into(),
+                patched_version: None,
+                severity: "high".into(),
+                state: "open".into(),
+                url: "".into(),
+            }]
+            .into(),
+        ),
+        deployments: fresh(
+            vec![Deployment {
+                ancestors: vec![],
+                observed_success: true,
+                id: Some(1),
+                environment: "prod".into(),
+                sha: "old-sha".into(),
+                reference: "v1".into(),
+                state: "success".into(),
+                created_at: "first".into(),
+                url: "".into(),
+            }]
+            .into(),
+        ),
         ..Default::default()
     }
+}
+
+#[test]
+fn release_needs_positive_current_head_coverage_to_clear() {
+    use falcon_core::{
+        dependencies::Index,
+        query::{WorkIndex, pr_state},
+    };
+    use serde_json::json;
+    let mut repo = repository();
+    repo.advisories = fresh(Default::default());
+    repo.upcoming = fresh(Some(Release {
+        tag: "main".into(),
+        resolved_commit: fresh(ResolvedCommit {
+            sha: "candidate".into(),
+            ..Default::default()
+        }),
+        inventory: fresh(Default::default()),
+        pull_requests: fresh(vec!["p".into()]),
+        ..Default::default()
+    }));
+    for (status, expected) in [
+        ("SUCCESS", Ci::Passed),
+        ("FAILURE", Ci::Failed),
+        ("IN_PROGRESS", Ci::Pending),
+        ("CANCELLED", Ci::Cancelled),
+        ("SKIPPED", Ci::Skipped),
+        ("NEUTRAL", Ci::Skipped),
+        ("", Ci::Empty),
+        ("partial", Ci::Incomplete),
+        ("wrong-head", Ci::Incomplete),
+        ("error", Ci::Unavailable),
+    ] {
+        let mut item:Item=serde_json::from_value(json!({
+            "id":"p","key":"p","title":"PR","url":"","source":"GitHub","kind":"PullRequest","scope":"org/repo","stage":"Review","source_status":"OPEN","people":[],"description":"","updated_at":"",
+            "raw":{"headRefOid":"B"},"checks":{"sha":if status=="wrong-head" {"A"} else {"B"},"complete":status!="partial","merge_status":"CLEAN","rows":[]}
+        })).unwrap();
+        if status == "error" {
+            item.raw["githubDetailError"] = json!("failed");
+        }
+        if !status.is_empty() {
+            item.checks.as_mut().unwrap().rows.push(Check {
+                source: CheckSource::CheckRun,
+                name: "unit".into(),
+                status: status.into(),
+                url: None,
+            });
+        }
+        assert_eq!(item.ci(), Some(expected));
+        assert_eq!(pr_state(&item) == "Ready to merge", expected == Ci::Passed);
+        let snapshot = Snapshot {
+            items: vec![item].into(),
+            repositories: vec![repo.clone()].into(),
+            ..Default::default()
+        };
+        let work = WorkIndex::new(&snapshot);
+        let row = delivery::reports::Row::from_release(
+            &repo,
+            &Index::construct(&snapshot, &work, false),
+            &work,
+            None,
+        );
+        match expected {
+            Ci::Passed => assert_eq!(row.status, "Clear", "{:?}", row.gaps),
+            Ci::Failed => {
+                assert_eq!(row.status, "Checks failed");
+                assert_eq!(row.checks, ["p"]);
+            }
+            _ => {
+                assert_eq!(row.status, "Unknown");
+                assert_eq!(row.gaps, [format!("CI for p: {}", expected.dimension())]);
+            }
+        }
+    }
+}
+
+#[test]
+fn release_pages_share_retained_inventory_even_when_a_new_tag_changes_order() {
+    let mut repo = repository();
+    let before = repo.clone();
+    let page = |tag: &str| RepositoryObservation {
+        releases: ComponentOutcome::Fresh(vec![ReleaseObservation {
+            tag: tag.into(),
+            published_at: "2026-11-17".into(),
+            ..Default::default()
+        }]),
+        merge_releases: true,
+        ..Default::default()
+    };
+    repo.observe(page("v3"), "second");
+    repo.observe(page("v2"), "third");
+    assert_eq!(
+        repo.releases
+            .value
+            .iter()
+            .map(|r| r.tag.as_str())
+            .collect::<Vec<_>>(),
+        ["v2", "v3", "v1"]
+    );
+    assert!(std::sync::Arc::ptr_eq(
+        before.releases.value.handle(0),
+        repo.releases.value.handle(2)
+    ));
+    repo.releases.value[2].inventory.value.dependencies.clear();
+    assert_eq!(
+        before.releases.value[0].inventory.value.dependencies.len(),
+        1
+    );
+    assert!(
+        repo.deployments
+            .value
+            .shared_with(&before.deployments.value)
+    );
+}
+
+#[test]
+fn release_details_do_not_refresh_discovery_or_restore_a_deleted_tag() {
+    let mut repo = repository();
+    repo.observe(
+        RepositoryObservation {
+            releases: ComponentOutcome::Failed("list timeout".into()),
+            ..Default::default()
+        },
+        "second",
+    );
+    let status = repo.releases.status.clone();
+    let detail = |inventory| RepositoryObservation {
+        release_detail: Some(ReleaseObservation {
+            tag: "v1".into(),
+            inventory,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let failed = detail(ComponentOutcome::Failed("tree timeout".into()));
+    assert_eq!(failed.errors(), ["v1 inventory: tree timeout"]);
+    repo.observe(failed, "third");
+    assert_eq!(repo.releases.status, status);
+    assert_eq!(repo.releases.value[0].inventory.value.commit, "old-sha");
+    let success = detail(ComponentOutcome::Fresh(Inventory::default()));
+    assert!(success.errors().is_empty());
+    repo.observe(success.clone(), "fourth");
+    assert_eq!(repo.releases.status, status);
+    assert_eq!(
+        repo.releases.value[0].inventory.status.last_success(),
+        Some("fourth")
+    );
+    repo.retain_releases(&Default::default());
+    repo.observe(success, "late");
+    assert!(repo.releases.value.is_empty());
+}
+
+#[test]
+fn release_discovery_and_reconciliation_invalidate_only_affected_comparisons() {
+    let mut repo = repository();
+    let tag = |name: &str| ReleaseObservation {
+        tag: name.into(),
+        published_at: name.into(),
+        ..Default::default()
+    };
+    let page = |name: &str| RepositoryObservation {
+        releases: ComponentOutcome::Fresh(vec![tag(name)]),
+        merge_releases: true,
+        ..Default::default()
+    };
+    repo.observe(page("v3"), "first");
+    repo.releases.value[0].pull_requests = fresh(vec!["between-v1-v3".into()]);
+    repo.upcoming = fresh(Some(Release {
+        tag: "main".into(),
+        inventory: fresh(Inventory::default()),
+        pull_requests: fresh(vec!["after-v3".into()]),
+        ..Default::default()
+    }));
+    let previous = repo.clone();
+    repo.observe(page("v3"), "unchanged");
+    assert!(std::sync::Arc::ptr_eq(
+        previous.releases.value.handle(0),
+        repo.releases.value.handle(0)
+    ));
+    repo.observe(page("v2"), "insert");
+    assert_eq!(repo.releases.value[0].pull_requests, Evidence::default());
+    assert_eq!(repo.upcoming, previous.upcoming);
+    repo.releases.value[0].pull_requests = fresh(vec!["between-v2-v3".into()]);
+    repo.retain_releases(&["v3", "v1"].into());
+    assert_eq!(repo.releases.value[0].pull_requests, Evidence::default());
+    assert_eq!(repo.upcoming, previous.upcoming);
+    repo.retain_releases(&["v1"].into());
+    let candidate = repo.upcoming.value.as_ref().unwrap();
+    assert_eq!(candidate.pull_requests, Evidence::default());
+    assert!(candidate.inventory.status.is_fresh());
+    assert_eq!(
+        previous.upcoming.value.unwrap().pull_requests.value,
+        ["after-v3"]
+    );
 }
 
 #[test]
@@ -140,7 +343,7 @@ fn internal_ownership_requires_fresh_consumer_owner_collection_and_owner_invento
         version: None,
         evidence: "package.json".into(),
     }];
-    let consumer = repository().releases.value.remove(0);
+    let consumer = repository().releases.value[0].clone();
     assert_eq!(
         delivery::internal_dependencies(&consumer, &[owner.clone()]).len(),
         1

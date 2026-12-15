@@ -1,5 +1,8 @@
-import { useState } from "react";
-import Table from "../Table";
+import { currentParams, inspectionPatch, patchRoute } from "../navigation";
+import { useLayoutEffect, useRef } from "react";
+import DurationBars from "./DurationBars";
+import ReportTable from "../components/collection/ReportTable";
+import { historicalTarget } from "../components/collection/Record";
 import {
   Activity,
   FileDiff,
@@ -21,24 +24,46 @@ const measures = [
 ] as const;
 export default function ReviewMetrics({
   report: r,
+  observed,
   developer,
   open,
   trends,
+  definitions,
 }: {
   report: Reviews;
+  definitions: Record<string, string>;
+  observed: boolean;
   trends: Trends;
   developer: string | null;
   open: (id: string) => void;
 }) {
-  const [measure, set] = useState<string>("Review duration");
+  const measure =
+    measures.find(([name]) => name === currentParams().get("measure"))?.[0] ??
+    "Review duration";
+  const evidence = useRef<HTMLDivElement>(null);
+  const reveal = () => {
+    evidence.current?.focus({ preventScroll: true });
+    evidence.current?.scrollIntoView({ block: "start" });
+  };
+  useLayoutEffect(() => {
+    const params = currentParams();
+    if (params.has("measure") && !params.has("item")) reveal();
+  }, [measure]);
+  const set = (measure: string) => {
+    if (measure === currentParams().get("measure")) reveal();
+    patchRoute(
+      inspectionPatch("", { measure, "timing.page": "", "diffs.page": "" }),
+    );
+  };
   const diff = measure === measures[0][0],
     weighted = measure === "Review time per line";
   const timing = r.timing[weighted ? "Review duration" : measure];
-  const link = (v: { id: string; key: string }) => (
-    <button className="table-title" onClick={() => open(v.id)}>
-      {v.key}
-    </button>
+  const maxWait = r.max_wait;
+  const link = (v: { key: string }) => (
+    <button className="table-title">{v.key}</button>
   );
+  const target = (v: { id: string; key: string }) => historicalTarget(v, open);
+  type Round = NonNullable<Reviews["timing"][string]["rows"]>[number];
   return (
     <>
       <section className="chart-panel review-activity">
@@ -51,16 +76,18 @@ export default function ReviewMetrics({
             <h2>Review activity</h2>
           </div>
           <p>
-            {r.rounds} submitted reviews · {r.diffs.length} pull requests
+            {r.rounds} submitted reviews · {r.diff_count} unique pull requests
           </p>
         </header>
         {!r.rounds ? (
           <p className="review-empty">
-            No submitted reviews match this period and reviewer.
+            {observed
+              ? "No submitted reviews match this period and reviewer."
+              : "No observation in this period to establish review activity."}
           </p>
         ) : (
           <>
-            <div className="metric-grid">
+            <div className="metric-grid measure-grid">
               {measures.map(([m, Icon]) => {
                 const d = r.timing[m]?.distribution;
                 const lines = m === measures[0][0],
@@ -71,6 +98,13 @@ export default function ReviewMetrics({
                     selected={measure === m}
                     onClick={() => set(m)}
                     icon={Icon}
+                    color={
+                      lines
+                        ? "var(--aqua)"
+                        : perLine
+                          ? "var(--blue)"
+                          : "var(--violet)"
+                    }
                     label={m}
                     value={
                       lines
@@ -84,7 +118,7 @@ export default function ReviewMetrics({
                     lowerBetter={!lines && !perLine}
                     note={
                       lines
-                        ? `${r.known_diffs}/${r.diffs.length} PRs with diff data`
+                        ? `${r.known_diffs}/${r.diff_count} PRs with diff data`
                         : perLine
                           ? `Weighted · ${r.timed}/${r.rounds} rounds`
                           : `Median · P90 ${elapsed(d?.p90)} · ${d?.measured ?? 0}/${d?.eligible ?? 0} timed`
@@ -93,96 +127,188 @@ export default function ReviewMetrics({
                 );
               })}
             </div>
-            <div className="review-evidence">
-              <h3>{measure}</h3>
+            <DurationBars
+              heading="Review timing"
+              rows={measures.flatMap(([label]) =>
+                r.timing[label]
+                  ? [{ label, distribution: r.timing[label].distribution }]
+                  : [],
+              )}
+            />
+            <details className="metric-method">
+              <summary>How review time is measured</summary>Each non-author
+              submission in the UTC window counts as a round for its reviewer.
+              Pending reviews and submissions missing an author, reviewer or
+              timestamp are excluded. Each clock ends at submission and includes
+              breaks. Missing start times are excluded from the median and P90.
+            </details>
+            <div
+              className="review-evidence"
+              tabIndex={-1}
+              ref={evidence}
+              aria-labelledby="review-measure"
+            >
+              <h3 id="review-measure">{measure}</h3>
               <p className="muted">
+                {definitions[measure]}{" "}
                 {diff
-                  ? "Latest observed diff, counted once per reviewed PR."
+                  ? `${r.known_diffs}/${r.diff_count} unique PRs measured.`
                   : weighted
-                    ? "Elapsed seconds divided by changed lines across timed rounds, using the latest observed PR diff."
-                    : "Elapsed time includes breaks; missing evidence is shown as —."}
+                    ? `${r.timed}/${r.rounds} rounds measured.`
+                    : `${timing?.distribution.measured ?? 0}/${timing?.distribution.eligible ?? 0} eligible rounds timed.`}{" "}
+                A dash indicates missing evidence.
               </p>
-              <div>
-                <Table aria-label="Review evidence">
-                  <thead>
-                    <tr>
-                      {(diff
-                        ? [
-                            "Pull request",
-                            "Added",
-                            "Removed",
-                            "Files",
-                            "Reviewers",
-                            "Rounds",
-                          ]
-                        : [
-                            "Pull request",
-                            "Reviewer",
-                            "Start",
-                            "Submitted",
-                            "Elapsed",
-                            ...(weighted
-                              ? ["Changed lines", "Time per line"]
-                              : []),
-                          ]
-                      ).map((h) => (
-                        <th key={h} scope="col">
-                          {h}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {diff
-                      ? r.diffs.map((d) => (
-                          <tr key={d.id}>
-                            <td>{link(d)}</td>
-                            <td>{d.added ?? "—"}</td>
-                            <td>{d.removed ?? "—"}</td>
-                            <td>{d.files ?? "—"}</td>
-                            <td>{d.reviewers}</td>
-                            <td>{d.rounds}</td>
-                          </tr>
-                        ))
-                      : timing?.rows.map((e, i) => (
-                          <tr key={i}>
-                            <td>{link(e)}</td>
-                            <td>{e.reviewer}</td>
-                            <td>
-                              {e.start
-                                ? new Date(e.start).toLocaleString()
-                                : "—"}
-                            </td>
-                            <td>{new Date(e.submitted).toLocaleString()}</td>
-                            <td>{elapsed(e.seconds)}</td>
-                            {weighted && (
-                              <>
-                                <td>{e.changed_lines ?? "—"}</td>
-                                <td>{rate(e.seconds_per_line)}</td>
-                              </>
-                            )}
-                          </tr>
-                        ))}
-                  </tbody>
-                </Table>
-              </div>
+              {!diff && !timing?.rows?.length ? (
+                <p className="review-empty">
+                  No eligible submissions for this measure.
+                </p>
+              ) : diff ? (
+                <ReportTable
+                  name="diffs"
+                  label="Review evidence"
+                  rows={r.diffs}
+                  total={r.diff_count}
+                  record={target}
+                  columns={[
+                    {
+                      id: "pr",
+                      label: "Pull request",
+                      value: (d) => d.key,
+                      cell: link,
+                    },
+                    ...(
+                      [
+                        "added",
+                        "removed",
+                        "files",
+                        "reviewers",
+                        "rounds",
+                      ] as const
+                    ).map((id) => ({
+                      id,
+                      label: id[0].toUpperCase() + id.slice(1),
+                      value: (d: Reviews["diffs"][number]) => d[id],
+                      cell: (d: Reviews["diffs"][number]) => d[id] ?? "—",
+                    })),
+                  ]}
+                />
+              ) : (
+                <ReportTable<Round>
+                  name="timing"
+                  label="Review evidence"
+                  rows={timing?.rows ?? []}
+                  total={timing?.distribution.eligible}
+                  record={(e) => ({
+                    ...target(e),
+                    id: JSON.stringify([e.id, e.reviewer, e.submitted]),
+                  })}
+                  columns={[
+                    {
+                      id: "pr",
+                      label: "Pull request",
+                      value: (e) => e.key,
+                      cell: link,
+                    },
+                    {
+                      id: "reviewer",
+                      label: "Reviewer",
+                      value: (e) => e.reviewer,
+                      cell: (e) => e.reviewer,
+                    },
+                    {
+                      id: "start",
+                      label: "Start",
+                      value: (e) => e.start,
+                      cell: (e) =>
+                        e.start ? new Date(e.start).toLocaleString() : "—",
+                    },
+                    {
+                      id: "end",
+                      label: "Submitted",
+                      value: (e) => e.submitted,
+                      cell: (e) => new Date(e.submitted).toLocaleString(),
+                    },
+                    {
+                      id: "elapsed",
+                      label: "Elapsed",
+                      value: (e) => e.seconds,
+                      cell: (e) => elapsed(e.seconds),
+                    },
+                    ...(weighted
+                      ? [
+                          {
+                            id: "size",
+                            label: "Changed lines",
+                            value: (e: Round) => e.changed_lines,
+                            cell: (e: Round) => e.changed_lines ?? "—",
+                          },
+                          {
+                            id: "rate",
+                            label: "Time per line",
+                            value: (e: Round) => e.seconds_per_line,
+                            cell: (e: Round) => rate(e.seconds_per_line),
+                          },
+                        ]
+                      : []),
+                  ]}
+                />
+              )}
             </div>
           </>
         )}
       </section>
       <section className="chart-panel">
-        <h2>Pending review requests</h2>
-        <PeriodChange trend={trends["Pending review requests"]} />
-        <p className="coverage">
-          {r.pending.length} open PRs at the last observation in range · median
-          wait {elapsed(r.queue_age.median)} · {r.queue_age.measured}/
-          {r.queue_age.eligible} known starts
-        </p>
-        {r.pending.map((p) => (
-          <div key={p.id}>
-            {link(p)} · {elapsed(p.seconds)}
-          </div>
-        ))}
+        <header className="metric-heading">
+          <h2>Pending review requests</h2>
+          <PeriodChange trend={trends["Pending review requests"]} lowerBetter />
+        </header>
+        {!observed ? (
+          <p className="coverage">
+            No observation in this range to establish the pending queue.
+          </p>
+        ) : (
+          <p className="coverage">
+            {r.queue_age.eligible} open PRs at the last observation in range ·
+            median wait {elapsed(r.queue_age.median)} · P90{" "}
+            {elapsed(r.queue_age.p90)} · {r.queue_age.measured}/
+            {r.queue_age.eligible} known starts .{" "}
+            {definitions["Pending review requests"]}
+          </p>
+        )}
+        {r.pending.length > 0 && (
+          <ReportTable
+            name="pending"
+            label="Pending review requests"
+            rows={r.pending}
+            total={r.queue_age.eligible}
+            record={target}
+            columns={[
+              {
+                id: "pr",
+                label: "Pull request",
+                value: (p) => p.key,
+                cell: link,
+              },
+              {
+                id: "wait",
+                label: "Wait",
+                value: (p) => p.seconds,
+                cell: (p) => (
+                  <>
+                    {p.seconds !== null && (
+                      <span className="comparison-bar wait-bar">
+                        <span
+                          style={{ width: `${(100 * p.seconds) / maxWait}%` }}
+                        />
+                      </span>
+                    )}
+                    {elapsed(p.seconds)}
+                  </>
+                ),
+              },
+            ]}
+          />
+        )}
       </section>
     </>
   );

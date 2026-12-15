@@ -1,414 +1,542 @@
-import { useEffect } from "react";
-import Table from "../Table";
-import type { AppState, Edge, Item } from "../types";
-import { Search, Layers, Activity, Ban, MessageSquare } from "lucide-react";
+import { useEffect, useRef } from "react";
+import ReportTable from "../components/collection/ReportTable";
+import { historicalTarget } from "../components/collection/Record";
+import { StatusChip } from "../components/domain/StatusChip";
+import type { AppState } from "../types";
+import ViewTabs from "../components/collection/ViewTabs";
+import { SaveViewButton } from "../components/primitives/Buttons";
+import {
+  Layers,
+  Activity,
+  Ban,
+  MessageSquare,
+  X,
+  CalendarDays,
+} from "lucide-react";
 import { request } from "../api";
-import { LoadError, Spinner } from "../ui";
+import { ResourceStatus } from "../components/primitives/ResourceStatus";
 import { useResource } from "../useResource";
-import { itemRoute, updateRoute } from "../navigation";
+import { inspectionPatch, itemRoute, patchRoute } from "../navigation";
 import Detail from "../work/Detail";
-import TrendChart, { type Point } from "./TrendChart";
+import TrendChart, { Sparkline, seriesColor } from "./TrendChart";
 import MetricFilters from "./MetricFilters";
 import PullRequests from "./PullRequests";
-import type { PrReport, Dimension, Trends } from "./report";
+import {
+  breakdowns,
+  metricViews,
+  metricTab,
+  rangeLabel,
+  type Timeline,
+  type Breakdown,
+} from "./report";
 import MetricPanel, { PeriodChange } from "./MetricPanel";
 import ReviewMetrics from "./ReviewMetrics";
-import DeveloperActivity from "./DeveloperActivity";
-import SnapshotHighlights from "./SnapshotHighlights";
-
-interface Metric {
-  dimension: string;
-  label: string;
-  items: string[];
-}
-interface Timeline {
-  previous_start: string;
-  previous_end: string;
-  trends: Trends;
-  dimensions: Record<string, Dimension>;
-  pull_requests: PrReport;
-  metrics: Metric[];
-  points: Point[];
-  baseline: Point | null;
-  observed_at: string | null;
-  start: string;
-  end: string;
-  items: Item[];
-  edges: Edge[];
-}
-const tabs = [
-  "Overview",
-  "Pull requests",
-  "Reviews",
-  "Developer",
-  "Source",
-  "Scope",
-  "Status",
-  "CI",
-];
+import DeveloperActivity, { DeveloperDetail } from "./DeveloperActivity";
+import BreakdownPanel from "./BreakdownPanel";
 const fields = ["start", "end", "source", "scope", "status", "kind", "text"];
 const date = (value: string) => new Date(value).toLocaleString();
 
 export default function Metrics({
   data,
   developer,
+  changeDeveloper,
   params,
   navigate,
   favorite,
+  saveView,
 }: {
   data: AppState;
   developer: string | null;
+  changeDeveloper: (name: string | null) => void;
   params: URLSearchParams;
   navigate: (path: string) => void;
+  saveView: () => void;
   favorite: (id: string) => void;
 }) {
-  const tab = tabs.includes(params.get("tab") || "")
-    ? params.get("tab")!
-    : "Overview";
+  const breakdown = breakdowns.find((name) => name === params.get("tab"));
+  const view = breakdown
+    ? "Breakdowns"
+    : (metricViews.find((name) => metricTab(name) === params.get("tab")) ??
+      "Overview");
+  const tab = breakdown ?? metricTab(view);
   const dimension = tab === "Overview" ? "Summary" : tab;
   const prHistory = tab === "Reviews" || tab === "Pull requests";
-  const label = params.get("label") || "";
+  const contributor =
+    prHistory && !developer ? params.get("contributor") : null;
+  const label = prHistory ? "" : params.get("label") || "";
   const filterParams = new URLSearchParams();
   if (developer) filterParams.set("developer", developer);
+  if (contributor) filterParams.set("contributor", contributor);
   for (const key of fields) {
     const value = params.get(key);
     if (value) filterParams.set(key, value);
   }
+  filterParams.set("dimension", dimension);
+  if (label) filterParams.set("label", label);
+  for (const [key, value] of params)
+    if (
+      ["item", "measure", "prMeasure"].includes(key) ||
+      /^(drill|pulls|timing|diffs|pending)\.(sort|desc|page)$/.test(key)
+    )
+      filterParams.set(key, value);
   const query = filterParams.toString();
-  const {
-    data: report,
-    loading,
-    error,
-    retry,
-  } = useResource(query, `${data.data.epoch}:${data.data.revision}`, (signal) =>
-    request<Timeline>(`metrics?${query}`, undefined, "GET", signal),
+  const resource = useResource(
+    query,
+    `${data.data.epoch}:${data.data.revision}`,
+    (signal) => request<Timeline>(`metrics?${query}`, undefined, "GET", signal),
+    params.has("text") ? 150 : 0,
   );
+  const { data: report, loading } = resource;
+  const drilldown = useRef<HTMLElement>(null);
+  const revealEvidence = () => {
+    drilldown.current?.focus({ preventScroll: true });
+    drilldown.current?.scrollIntoView({ block: "start" });
+  };
   const change = (patch: Record<string, string>, reset = false) => {
-    navigate(
-      updateRoute("/metrics", params, {
-        ...(reset ? { label: "", item: "", full: "" } : {}),
+    if (label && patch.label === label && !params.has("item")) revealEvidence();
+    const clear: Record<string, string> = {};
+    if (reset || "label" in patch) clear["drill.page"] = "";
+    if (reset)
+      for (const key of params.keys())
+        if (key.endsWith(".page")) clear[key] = "";
+    patchRoute(
+      {
+        ...clear,
+        ...inspectionPatch("", { label: reset ? "" : label, full: "" }),
         ...patch,
-      }),
+      },
+      "text" in patch,
     );
   };
+  const selectGroup = (tab: Breakdown, label = "") =>
+    change({ tab, label }, true);
   const openItem = (id: string, full = params.get("full") === "1") =>
     navigate(itemRoute({ context: "history", id, params, full }));
   const baseline =
     report?.baseline ??
     ((report?.points.length ?? 0) > 1 ? report!.points[0] : null);
   const groups = report?.dimensions[dimension]?.groups ?? [];
-  const metrics =
-    report?.metrics.filter((m) => m.dimension === dimension) ?? [];
+  const unmapped =
+    tab === "Developer" && report?.pull_requests?.activity[label]?.unmapped;
   const labels = groups.map((g) => g.label);
-  const selected = metrics.find((m) => m.label === label);
-  const ids = new Set(selected?.items);
+  const full = params.get("full") === "1";
+  const item = params.get("item");
   useEffect(() => {
-    if (label && !loading)
-      document
-        .querySelector(".metric-drilldown")
-        ?.scrollIntoView({ block: "start" });
-  }, [label, loading, tab]);
-  const historicalData = report
-    ? {
-        ...data,
-        data: {
-          ...data.data,
-          snapshot: {
-            ...data.data.snapshot,
-            items: prHistory
-              ? tab === "Reviews"
-                ? report.pull_requests.reviews.items
-                : report.pull_requests.rows.map((row) => row.item)
-              : report.items,
-            edges: report.edges,
-            synced_at: report.observed_at || "",
-          },
-        },
+    if (label && report && !full) {
+      if (item) drilldown.current?.scrollIntoView({ block: "start" });
+      else revealEvidence();
+    }
+  }, [label, !!report, tab, full]);
+  const detail = item && report && (
+    <Detail
+      id={item}
+      data={data}
+      history={report.detail}
+      context={
+        prHistory
+          ? `Latest retained PR record through the selected range. Observed: ${report.detail_observed_at ? date(report.detail_observed_at) : "Unavailable"}`
+          : `Historical observation: ${report.observed_at ? date(report.observed_at) : "Unknown"}`
       }
-    : data;
-  if (params.get("full") === "1" && params.get("item") && report && !error)
-    return (
-      <Detail
-        id={params.get("item")!}
-        data={historicalData}
-        context={
-          prHistory
-            ? "Latest retained PR record through the selected range."
-            : `Historical observation: ${report.observed_at ? date(report.observed_at) : "Unknown"}`
-        }
-        backLabel="Back to metrics"
-        fullPage
-        close={() => change({ item: "", full: "" })}
-        select={openItem}
-        favorite={favorite}
-        openFull={(id) => openItem(id, true)}
-        openRepo={(name) =>
-          navigate(`/repos/${encodeURIComponent(name)}?tab=Overview`)
-        }
-      />
-    );
+      backLabel="Back to metrics"
+      fullPage={full}
+      close={() => change({ item: "", full: "" })}
+      select={openItem}
+      favorite={favorite}
+      openFull={(id) => openItem(id, true)}
+      openRepo={(name) =>
+        navigate(`/repos/${encodeURIComponent(name)}?tab=Overview`)
+      }
+    />
+  );
+  if (full && detail) return detail;
   return (
     <section className="metrics-page analytics-page">
       <div className="page-heading">
         <div>
-          <div className="eyebrow">DEVELOPMENT & SOURCE HEALTH</div>
           <h1>Metrics</h1>
-          <p>Trends and comparisons across recorded source refreshes.</p>
+          <p>Workload, pull requests and reviews across recorded refreshes.</p>
         </div>
+        <SaveViewButton save={saveView} />
       </div>
-      <div className="work-toolbar">
-        <div className="view-tabs" role="tablist" aria-label="Metric dimension">
-          {tabs.map((name) => (
-            <button
-              key={name}
-              role="tab"
-              aria-selected={tab === name}
-              onClick={() => change({ tab: name }, true)}
-            >
-              {name}
-            </button>
-          ))}
-        </div>
-        <label className="inline-search">
-          <Search size={14} />
-          <input
-            aria-label="Search metrics work"
-            value={params.get("text") || ""}
-            onChange={(e) => change({ text: e.target.value }, true)}
-            placeholder="Filter work…"
-          />
-        </label>
-      </div>
+      <ViewTabs
+        label="Metrics views"
+        options={metricViews}
+        view={view}
+        change={(name) => {
+          if (name !== view)
+            change({ tab: metricTab(name), contributor: "" }, true);
+        }}
+      />
       <MetricFilters
         data={data}
         params={params}
         start={params.get("start") || report?.start || ""}
         end={params.get("end") || report?.end || ""}
         loading={loading}
-        observations={report?.points.length || 0}
+        developer={{
+          value: contributor ?? developer,
+          names: data.settings.config.users.map((u) => u.name),
+          change: changeDeveloper,
+        }}
         change={(patch) => change(patch, true)}
-        reset={() => navigate(`/metrics?tab=${tab}`)}
+        reset={() =>
+          change(Object.fromEntries(fields.map((k) => [k, ""])), true)
+        }
       />
-      <div className="analytics-content" key={tab}>
-        {error ? (
-          <LoadError error={error} retry={retry} />
-        ) : loading && !report ? (
-          <div className="loading-state">
-            <Spinner /> Loading observations…
-          </div>
-        ) : (
-          report && (
-            <>
-              <p className="coverage">
-                Card trends compare with the prior period:{" "}
-                {report.previous_start} – {report.previous_end} (UTC).
-              </p>
-              {tab === "Pull requests" ? (
-                <PullRequests
-                  report={report.pull_requests}
-                  open={openItem}
-                  trends={report.trends}
-                />
-              ) : tab === "Reviews" ? (
-                <ReviewMetrics
-                  report={report.pull_requests.reviews}
-                  trends={report.trends}
-                  open={openItem}
-                  developer={developer}
-                />
-              ) : (
-                <>
-                  <p className="coverage">
-                    {report.observed_at
-                      ? `Latest observation: ${date(report.observed_at)}.`
-                      : "No observations in the selected range."}{" "}
-                    {baseline
-                      ? `Compared with ${date(baseline.at)}.`
-                      : "No comparison observation available."}{" "}
-                    Counts describe cached work, not throughput. Daily points
-                    use the last recorded refresh; gaps are not zero activity.
-                    Current scope configuration and identity mappings apply to
-                    history.
+      <div className="analytics-content" key={view}>
+        <ResourceStatus resource={resource} label="observations" />
+        {report && (
+          <>
+            <div className="metric-context">
+              <span>
+                <CalendarDays size={14} />
+                <strong>
+                  {rangeLabel(report.start, report.end, true)} UTC
+                </strong>
+                <span className="observed-days">
+                  {report.points.length} observed{" "}
+                  {report.points.length === 1 ? "day" : "days"}
+                </span>
+              </span>
+              <span>
+                Prior period:{" "}
+                {rangeLabel(report.previous_start, report.previous_end, true)}{" "}
+                UTC
+              </span>
+              <details>
+                <summary>How to read these metrics</summary>
+                <p>
+                  {prHistory
+                    ? "Counts use retained GitHub records. Durations show elapsed seconds, minutes, hours or days. P90 is the 90th percentile of measured durations. A dash means unavailable."
+                    : "Counts describe cached items, not throughput. Each day or ISO week uses its last refresh. Trends compare the last observations of equal UTC windows. The comparison column uses the baseline shown below."}{" "}
+                  Current scopes and identity mappings apply to history. Gaps do
+                  not mean zero activity.
+                </p>
+                {Object.entries(report.definitions).map(([name, text]) => (
+                  <p key={name}>
+                    <strong>{name}:</strong> {text}
                   </p>
-                  {tab === "Overview" && (
-                    <div className="metric-grid">
-                      {groups.map((metric) => {
-                        return (
-                          <MetricPanel
-                            icon={
-                              metric.label === "Blocked work"
-                                ? Ban
-                                : metric.label === "Review backlog"
-                                  ? MessageSquare
-                                  : metric.label === "Active work"
-                                    ? Activity
-                                    : Layers
-                            }
-                            selected={label === metric.label}
-                            key={metric.label}
-                            onClick={() => change({ label: metric.label })}
-                            label={metric.label}
-                            value={metric.current ?? "—"}
-                            trend={metric.trend}
-                            lowerBetter={metric.label === "Blocked work"}
-                          />
-                        );
-                      })}
-                    </div>
-                  )}
-                  <SnapshotHighlights
-                    dimension={dimension}
-                    model={report.dimensions[dimension]}
-                    all={report.dimensions.Summary.total}
-                    observed={!!report.observed_at}
-                    selected={label}
-                    select={(tab, label) => change({ tab, label }, true)}
+                ))}
+              </details>
+            </div>
+            {report.pull_requests && (
+              <p className="coverage">
+                {!report.observed_at &&
+                  "No observations in this window. Missing data does not establish zero activity. "}
+                {report.pull_requests.through
+                  ? `Latest retained snapshot: ${date(report.pull_requests.through)}.`
+                  : "No retained PR snapshot available."}
+              </p>
+            )}
+            {tab === "Pull requests" ? (
+              <PullRequests
+                definitions={report.definitions}
+                report={report.pull_requests!}
+                open={openItem}
+                trends={report.trends!}
+              />
+            ) : tab === "Reviews" ? (
+              <ReviewMetrics
+                definitions={report.definitions}
+                report={report.pull_requests!.reviews!}
+                observed={!!report.observed_at}
+                trends={report.trends!}
+                open={openItem}
+                developer={contributor ?? developer}
+              />
+            ) : (
+              <>
+                {breakdown && (
+                  <ViewTabs
+                    label="Breakdown"
+                    options={breakdowns}
+                    view={breakdown}
+                    change={selectGroup}
                   />
-                  {tab === "Developer" && report.pull_requests && (
-                    <DeveloperActivity report={report.pull_requests} />
-                  )}
-                  <section className="chart-panel">
-                    <h2>
-                      {tab === "Overview" ? "Work trends" : `${tab} trends`}
-                    </h2>
-                    <TrendChart
-                      points={report.points}
-                      dimension={dimension}
-                      labels={labels.slice(0, 8)}
-                    />
-                    {labels.length > 8 && (
-                      <p className="muted small">
-                        Chart shows the top 8 current groups. All groups appear
-                        below.
-                      </p>
-                    )}
+                )}
+                {tab === "Developer" && (
+                  <DeveloperActivity
+                    report={report.pull_requests!}
+                    select={(label) => change({ label })}
+                  />
+                )}
+                {!report.observed_at ? (
+                  <section className="chart-panel chart-empty">
+                    <h2>No observations in the selected range.</h2>
+                    <p>
+                      Choose dates with recorded refreshes to see workload and
+                      comparisons.
+                    </p>
                   </section>
-                  <section className="chart-panel">
-                    <h2>Observation comparison</h2>
-                    <div>
-                      <Table aria-label="Observation comparison">
-                        <thead>
-                          <tr>
-                            <th>{dimension}</th>
-                            <th>Comparison</th>
-                            <th>Latest</th>
-                            <th>Change</th>
-                            <th>Previous period trend</th>
-                            <th>
-                              {tab === "CI"
-                                ? "Share of CI items"
-                                : "Current share"}
-                            </th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {groups.map(
-                            ({
-                              label: name,
-                              current,
-                              previous,
-                              delta,
-                              trend,
-                              share,
-                            }) => {
-                              return (
-                                <tr key={name}>
-                                  <td>
-                                    <button
-                                      className="table-title"
-                                      onClick={() => change({ label: name })}
-                                    >
-                                      {name}
-                                    </button>
-                                  </td>
-                                  <td>{previous ?? "—"}</td>
-                                  <td>{current ?? "—"}</td>
-                                  <td>
-                                    {delta === null
-                                      ? "—"
-                                      : `${delta > 0 ? "+" : ""}${delta}`}
-                                  </td>
-                                  <td>
-                                    <PeriodChange trend={trend} />
-                                  </td>
-                                  <td>
-                                    <div className="comparison-bar">
-                                      <span
-                                        style={{
-                                          width: `${share ?? 0}%`,
-                                        }}
-                                      />
-                                    </div>
-                                    {share !== null
-                                      ? `${Math.round(share)}%`
-                                      : "—"}
-                                  </td>
-                                </tr>
-                              );
-                            },
-                          )}
-                        </tbody>
-                      </Table>
+                ) : (
+                  <>
+                    {tab === "Overview" && (
+                      <div className="metric-grid">
+                        {groups.map((metric, i) => {
+                          const color = seriesColor(dimension, metric.label, i);
+                          return (
+                            <MetricPanel
+                              icon={
+                                metric.label === "Blocked work"
+                                  ? Ban
+                                  : metric.label === "Review backlog"
+                                    ? MessageSquare
+                                    : metric.label === "Active work"
+                                      ? Activity
+                                      : Layers
+                              }
+                              selected={label === metric.label}
+                              key={metric.label}
+                              color={color}
+                              sparkline={
+                                <Sparkline
+                                  report={report}
+                                  label={metric.label}
+                                  color={color}
+                                />
+                              }
+                              onClick={() => change({ label: metric.label })}
+                              label={metric.label}
+                              value={metric.current ?? "—"}
+                              trend={metric.trend}
+                              lowerBetter={metric.label === "Blocked work"}
+                            />
+                          );
+                        })}
+                      </div>
+                    )}
+                    <div
+                      className={tab === "Developer" ? "" : "snapshot-charts"}
+                    >
+                      <TrendChart
+                        key={JSON.stringify([dimension, labels])}
+                        report={report}
+                        dimension={dimension}
+                        labels={labels}
+                      />
+                      {tab !== "Developer" && (
+                        <BreakdownPanel
+                          report={report}
+                          dimension={breakdown ?? "Status"}
+                          preview={!breakdown}
+                          select={selectGroup}
+                        />
+                      )}
                     </div>
-                    {!labels.length && (
-                      <p className="muted">No work matches these filters.</p>
+                    {tab === "Overview" && (
+                      <div className="snapshot-mix">
+                        {breakdowns
+                          .filter((d) => d !== "Status")
+                          .map((d) => (
+                            <BreakdownPanel
+                              key={d}
+                              report={report}
+                              dimension={d}
+                              preview
+                              select={selectGroup}
+                            />
+                          ))}
+                      </div>
                     )}
-                    {tab === "Developer" && (
-                      <p className="muted small">
-                        An item can involve multiple developers, so groups may
-                        overlap.
-                      </p>
-                    )}
-                  </section>
-                </>
-              )}
-              {label && (
-                <section className="metric-drilldown">
-                  <h2>
+                    <section className="chart-panel">
+                      <h2>Observation comparison</h2>
+                      {report.observed_at && (
+                        <p className="coverage">
+                          Latest observation: {date(report.observed_at)}.{" "}
+                          {baseline
+                            ? `Compared with ${date(baseline.at)}.`
+                            : "No comparison observation available."}
+                        </p>
+                      )}
+                      <ReportTable
+                        name="comparison"
+                        label="Observation comparison"
+                        rows={groups}
+                        columns={[
+                          {
+                            id: "name",
+                            label: dimension,
+                            value: (r) => r.label,
+                            cell: (r) => (
+                              <button
+                                className="table-title"
+                                onClick={() => change({ label: r.label })}
+                              >
+                                {r.label}
+                              </button>
+                            ),
+                          },
+                          {
+                            id: "previous",
+                            label: "Comparison",
+                            value: (r) => r.previous,
+                            cell: (r) => r.previous ?? "—",
+                          },
+                          {
+                            id: "current",
+                            label: "Latest",
+                            value: (r) => r.current,
+                            cell: (r) => r.current ?? "—",
+                          },
+                          {
+                            id: "delta",
+                            label: "Change",
+                            value: (r) => r.delta,
+                            cell: (r) =>
+                              r.delta === null
+                                ? "—"
+                                : `${r.delta > 0 ? "+" : ""}${r.delta}`,
+                          },
+                          {
+                            id: "trend",
+                            label: "Previous period trend",
+                            value: (r) => r.trend?.delta ?? null,
+                            cell: (r) => <PeriodChange trend={r.trend} />,
+                          },
+                          {
+                            id: "share",
+                            label:
+                              tab === "CI"
+                                ? "Share of CI items"
+                                : "Current share",
+                            value: (r) => r.share,
+                            cell: (r) => (
+                              <>
+                                <div className="comparison-bar">
+                                  <span style={{ width: `${r.share ?? 0}%` }} />
+                                </div>
+                                {r.share !== null
+                                  ? `${Math.round(r.share)}%`
+                                  : "—"}
+                              </>
+                            ),
+                          },
+                        ]}
+                      />
+                      {!labels.length && (
+                        <p className="muted">No work matches these filters.</p>
+                      )}
+                      {tab === "Developer" && (
+                        <p className="muted small">
+                          An item can involve multiple developers, so groups may
+                          overlap.
+                        </p>
+                      )}
+                    </section>
+                  </>
+                )}
+              </>
+            )}
+            {label && (
+              <section
+                ref={drilldown}
+                tabIndex={-1}
+                aria-labelledby="evidence-heading"
+                className="metric-drilldown chart-panel"
+              >
+                <header className="metric-heading">
+                  <h2 id="evidence-heading">
                     {dimension}: {label}
                   </h2>
-                  <p className="muted">
-                    {ids.size} items in the latest selected observation
+                  <button
+                    className="button subtle"
+                    aria-label="Close evidence"
+                    onClick={() => change({ label: "" })}
+                  >
+                    <X size={16} />
+                  </button>
+                </header>
+                {!unmapped && (
+                  <p className="coverage">
+                    {
+                      report.definitions[
+                        dimension === "Summary" ? label : dimension
+                      ]
+                    }{" "}
+                    {report.observed_at && (
+                      <>
+                        Observed {date(report.observed_at)} · {report.matching}{" "}
+                        of {report.dimensions[dimension].total} eligible items.
+                      </>
+                    )}
                   </p>
-                  <div className="repo-work-list">
-                    {report.items
-                      .filter((item) => ids.has(item.id))
-                      .map((item) => (
-                        <button
-                          className="relationship"
-                          key={item.id}
-                          onClick={() => openItem(item.id)}
-                        >
-                          {item.key} · {item.title}
-                          <small> · {item.source_status}</small>
-                        </button>
-                      ))}
-                  </div>
-                  {!ids.size && <p>No matching work in this observation.</p>}
-                </section>
-              )}
-            </>
-          )
+                )}
+                {tab === "Developer" && (
+                  <DeveloperDetail
+                    name={label}
+                    report={report.pull_requests!}
+                    select={(tab) =>
+                      change(
+                        {
+                          tab,
+                          developer: unmapped ? "" : label,
+                          contributor: unmapped ? label : "",
+                          prGroup: "",
+                          prMeasure: "",
+                          measure: "",
+                        },
+                        true,
+                      )
+                    }
+                  />
+                )}
+                {unmapped ? (
+                  <p className="muted">
+                    This GitHub account has no developer profile. Its activity
+                    is shown separately from workload groups.
+                  </p>
+                ) : null}
+                {!unmapped && report.matching > 0 && (
+                  <ReportTable
+                    name="drill"
+                    label="Observation work"
+                    rows={report.items}
+                    total={report.matching}
+                    record={(item) => historicalTarget(item, openItem)}
+                    unit="items"
+                    columns={[
+                      {
+                        id: "work",
+                        label: "Work item",
+                        value: (item) => item.title,
+                        cell: (item) => (
+                          <button className="table-title">
+                            <small>{item.key}</small>
+                            <span title={item.title}>{item.title}</span>
+                          </button>
+                        ),
+                      },
+                      {
+                        id: "scope",
+                        label: "Scope",
+                        value: (item) => item.scope,
+                        cell: (item) => item.scope,
+                      },
+                      {
+                        id: "status",
+                        label: "Status",
+                        value: (item) => item.source_status,
+                        cell: (item) => (
+                          <StatusChip
+                            compact
+                            domain="workflow"
+                            value={item.source_status}
+                            stage={item.stage}
+                          />
+                        ),
+                      },
+                    ]}
+                  />
+                )}
+                {!unmapped && report.observed_at && !report.matching && (
+                  <p>No matching work in this observation.</p>
+                )}
+              </section>
+            )}
+          </>
         )}
       </div>
-      {params.get("item") && report && !error && (
-        <Detail
-          id={params.get("item")!}
-          data={historicalData}
-          context={
-            prHistory
-              ? "Latest retained PR record through the selected range."
-              : `Historical observation: ${report.observed_at ? date(report.observed_at) : "Unknown"}`
-          }
-          close={() => change({ item: "", full: "" })}
-          select={openItem}
-          favorite={favorite}
-          openFull={(id) => openItem(id, true)}
-          openRepo={(name) =>
-            navigate(`/repos/${encodeURIComponent(name)}?tab=Overview`)
-          }
-        />
-      )}
+      {detail}
     </section>
   );
 }

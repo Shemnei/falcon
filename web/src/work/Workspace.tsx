@@ -1,14 +1,22 @@
 import { useMemo } from "react";
-import { ArrowUpRight, ChevronRight } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import type { AppState, DeliveryReport, Filter, Item } from "../types";
-import { safeUrl } from "../api";
-import { Modal } from "../ui";
+import { NodeDetail } from "../entities/NodeDetail";
+import { SaveViewButton } from "../components/primitives/Buttons";
+import { ResourceStatus } from "../components/primitives/ResourceStatus";
+import { Inspector } from "../components/workspace/Inspector";
 import Work from "./Work";
 import { browserTree, type BrowserNode } from "../browser/model";
-import { NodeActions, NodeFacts } from "../browser/NodeContent";
-import type { Resource } from "../useResource";
-import { updateRoute } from "../navigation";
-import { ObjectLink, repoHref } from "../objectLinks";
+import { NodeActions } from "../browser/NodeContent";
+import { useResource, type Resource } from "../useResource";
+import { empty, useReleaseWork } from "./evidence";
+import { request } from "../api";
+import { investigationVersion } from "../state";
+import type { ScopeCounts } from "../types";
+import { inspectionPatch, updateRoute } from "../navigation";
+import { repoHref } from "../objectLinks";
+import { HistoryPages, repositoryQuery } from "../delivery/history";
+import type { RecordTarget } from "../components/collection/Record";
 
 export default function Workspace({
   data,
@@ -35,9 +43,40 @@ export default function Workspace({
   openSettings: () => void;
   saveView: () => void;
 }) {
+  const counts = useResource(
+    params.has("trail") || params.has("level") ? "scopes" : null,
+    investigationVersion(data),
+    (signal) => request<ScopeCounts[]>("scopes", undefined, "GET", signal),
+  );
+  const repo = delivery.data?.repositories[0];
+  const query =
+    repo && params.has("trail") && !params.has("repo")
+      ? repositoryQuery(repo.name, null, params, true)
+      : null;
+  const entry =
+    query?.get("kind") === "release"
+      ? query.has("tag")
+        ? repo?.releases.find((r) => r.release.tag === query.get("tag"))
+        : repo?.upcoming
+      : query?.has("deployment")
+        ? repo?.releases[0]
+        : undefined;
+  const evidence = useReleaseWork(data, entry);
   const tree = useMemo(
-    () => browserTree(data, delivery.data?.repositories ?? []),
-    [data.data.snapshot, data.settings.config, delivery.data],
+    () =>
+      browserTree(
+        data,
+        delivery.data?.repositories ?? [],
+        counts.data ?? [],
+        evidence.data ?? empty,
+      ),
+    [
+      data.data.snapshot,
+      data.settings.config,
+      delivery.data,
+      counts.data,
+      evidence.data,
+    ],
   );
   let requested: string[] = [];
   try {
@@ -64,6 +103,12 @@ export default function Workspace({
     .map((id) => tree.nodes.get(id))
     .filter((node): node is BrowserNode => !!node);
   const kind = params.get("kind") || "";
+  const collection =
+    parent?.source &&
+    ["Repository", "Project", "Team"].includes(parent.kind) &&
+    (!kind || kind === (parent.source === "GitHub" ? "Pull request" : "Ticket"))
+      ? { source: parent.source, scope: parent.title }
+      : undefined;
   const selectedChildren = children.filter(
     (node) => !kind || node.kind === kind,
   );
@@ -84,11 +129,13 @@ export default function Workspace({
     if (filter.text) changeFilter({ text: "" });
     update({
       level,
+      focus: "",
+      text: "",
+      page: "",
       trail: nextTrail.length ? JSON.stringify(nextTrail) : "",
+      historyPage: "",
       kind: "",
-      detail: "",
-      item: "",
-      repo: "",
+      ...inspectionPatch(),
     });
   };
   const allScopes = tree.roots.flatMap((id) => tree.nodes.get(id)!.children);
@@ -98,18 +145,45 @@ export default function Workspace({
     );
     return source ? [source, id] : [];
   };
-  const drill = (id: string) => {
-    const node = tree.nodes.get(id);
-    if (!node) return;
-    if (node.target.type === "work") select(node.target.id);
-    else if (node.target.type === "browse")
-      jump(
-        "",
-        !trail.length && allScopes.includes(id)
-          ? scopeTrail(id)
-          : [...trail, id],
-      );
-    else update({ detail: id });
+  const record = (node: BrowserNode): RecordTarget => {
+    const { id } = node;
+    const repo = node.kind === "Repository" ? node.repository : undefined;
+    const nextTrail =
+      !trail.length && allScopes.includes(id) ? scopeTrail(id) : [...trail, id];
+    const next = new URLSearchParams(params);
+    for (const key of [...Object.keys(inspectionPatch()), "full", "focus"])
+      next.delete(key);
+    const browse = node.target.type === "browse";
+    if (browse) next.set("text", "");
+    const href = repo
+      ? repoHref(repo)
+      : "#" +
+        updateRoute(
+          "/work",
+          next,
+          browse
+            ? {
+                level: "",
+                kind: "",
+                page: "",
+                historyPage: "",
+                trail: JSON.stringify(nextTrail),
+              }
+            : { detail: id, full: "1" },
+        );
+    return {
+      id,
+      href,
+      identifier: node.title,
+      source: node.url,
+      selected: repo
+        ? params.get("repo") === repo
+        : params.get("detail") === id,
+      inspect: () =>
+        repo
+          ? preview(repo)
+          : update({ ...inspectionPatch(), detail: id, full: "" }),
+    };
   };
   const browseScope = (item: Item) => {
     const id = JSON.stringify(["scope", item.source, item.scope]);
@@ -169,13 +243,72 @@ export default function Workspace({
       )}
     </nav>
   );
-  const nodeActions = (node: BrowserNode) => (
-    <NodeActions node={node} preview={preview} />
-  );
+  const nodeActions = (node: BrowserNode) =>
+    node.target.type === "browse" ? (
+      <div className="button-row">
+        <a className="button" href={record(node).href}>
+          Open <ChevronRight size={14} />
+        </a>
+        <NodeActions node={node} preview={preview} />
+      </div>
+    ) : null;
   const details = tree.nodes.get(params.get("detail") || "");
+  const nodeProps = {
+    snapshot: evidence.data ?? empty,
+    select,
+    nodes: tree.nodes,
+  };
+  if (
+    (params.get("detail") && !details) ||
+    (trail.length < requested.length && !details)
+  )
+    return (
+      <div className="detail-body">
+        <ResourceStatus resource={delivery} label="delivery data" />
+        {!delivery.loading && !delivery.error && (
+          <>
+            <h1>Entity unavailable</h1>
+            <p>
+              This record is outside the cached evidence or configured scopes.
+            </p>
+            <a href="#/work?level=services">Browse services</a>
+          </>
+        )}
+      </div>
+    );
+  if (details && params.get("full") === "1")
+    return (
+      <section className="detail-page">
+        <div className="detail-body">
+          <ResourceStatus resource={delivery} label="delivery data" />
+          <ResourceStatus
+            resource={evidence}
+            label="included work"
+            partial={evidence.data?.truncated}
+          />
+          <NodeDetail
+            {...nodeProps}
+            node={details}
+            back={{
+              label: parent ? `Back to ${parent.title}` : "Back to work",
+              run: () => update({ detail: "", full: "" }),
+            }}
+            select={(id) => navigate(`/items/${encodeURIComponent(id)}`)}
+          />
+        </div>
+      </section>
+    );
   return (
     <>
+      <ResourceStatus resource={counts} label="scope counts" />
+      {repo && query?.get("kind") === "browse" && <HistoryPages repo={repo} />}
+      <ResourceStatus
+        resource={evidence}
+        label="included work"
+        partial={evidence.data?.truncated}
+      />
       <Work
+        key={parent?.id}
         data={data}
         filter={filter}
         changeFilter={changeFilter}
@@ -183,9 +316,10 @@ export default function Workspace({
         favorite={favorite}
         openSettings={openSettings}
         saveView={saveView}
-        breadcrumbs={breadcrumbs}
+        breadcrumbs={!merged && !parent && breadcrumbs}
         browseScope={browseScope}
-        itemIds={itemIds}
+        itemIds={collection ? undefined : itemIds}
+        collection={collection}
         hierarchy={
           merged
             ? undefined
@@ -201,58 +335,47 @@ export default function Workspace({
                 parent,
                 children: selectedChildren,
                 delivery,
-                open: drill,
+                record,
                 actions: nodeActions,
                 kind,
-                kinds: [...new Set(children.map((node) => node.kind))],
-                changeKind: (value) => update({ kind: value }),
-                summary: parent ? (
-                  <NodeFacts node={parent} limit={6} />
-                ) : undefined,
-                detailAction: parent?.repository ? (
-                  <button
-                    className="button"
-                    onClick={() =>
-                      navigate(
-                        `/repos/${encodeURIComponent(parent.repository!)}?tab=Overview`,
-                      )
-                    }
-                  >
-                    Repository details <ArrowUpRight size={12} />
-                  </button>
-                ) : undefined,
+                kinds: [
+                  ...new Set([
+                    ...children.map((node) => node.kind),
+                    ...(["Repository", "Project", "Team"].includes(
+                      parent?.kind ?? "",
+                    )
+                      ? [
+                          parent?.source === "GitHub"
+                            ? "Pull request"
+                            : "Ticket",
+                        ]
+                      : []),
+                  ]),
+                ],
+                changeKind: (value) => update({ kind: value, page: "" }),
+                overview: parent && (
+                  <NodeDetail
+                    {...nodeProps}
+                    node={parent}
+                    trail={breadcrumbs}
+                    actions={<SaveViewButton save={saveView} />}
+                  />
+                ),
               }
         }
       />
-      {details && (
-        <Modal
+      {details && !params.has("item") && !params.has("repo") && (
+        <Inspector
           title={details.title}
-          onClose={() => update({ detail: "" })}
-          className="detail-drawer"
+          actions={
+            <a className="button" href={record(details).href}>
+              Open full page
+            </a>
+          }
+          close={() => update({ detail: "" })}
         >
-          <div className="detail-header">{details.kind}</div>
-          <div className="detail-body">
-            <h2>
-              <ObjectLink
-                href={details.url}
-                kind={
-                  details.kind === "Security advisory"
-                    ? "advisory"
-                    : "deployment"
-                }
-              >
-                {details.title}
-              </ObjectLink>
-            </h2>
-            <p className="muted">{details.subtitle}</p>
-            <NodeFacts node={details} limit={details.facts.length} />
-            {details.url && (
-              <a href={safeUrl(details.url)} target="_blank" rel="noreferrer">
-                Open source <ArrowUpRight size={14} />
-              </a>
-            )}
-          </div>
-        </Modal>
+          <NodeDetail {...nodeProps} node={details} compact />
+        </Inspector>
       )}
     </>
   );

@@ -5,11 +5,39 @@ import type {
   Item,
   ReleaseReport,
   Stage,
+  SyncJob,
   WorkRow,
 } from "../src/types";
 import { defaultFilter, stageName } from "../src/types";
 
-export function workspace(): AppState {
+type Fixture=AppState & {jobs:SyncJob[],data:{snapshot:import("../src/types").Snapshot}};
+export function bootstrap(f:Fixture):AppState{
+  const {items,edges,...meta}=f.data.snapshot;
+  const {jobs,...state}=f;
+  return {...state,refresh:{...state.refresh,job_count:jobs.length},data:{...f.data,snapshot:{...meta,item_count:items.length,edge_count:edges.length}}};
+}
+export function neighborhood(f:Fixture,ids:string[]){
+  const s=f.data.snapshot;
+  const edges=s.edges.filter(e=>ids.includes(e.from)||ids.includes(e.to));
+  const keys=new Set([...ids,...edges.flatMap(e=>[e.from,e.to])]);
+  return {edges,items:s.items.filter(i=>keys.has(i.id)),results:edges.filter(e=>e.relation==="DependsOn").map(e=>({...e,condition:e.condition ?? null,met:true,deployment:null}))};
+}
+export async function evidenceRoutes(page:import("@playwright/test").Page,f:Fixture){
+  await page.route("**/api/sync/jobs*",route=>{
+    const q=new URL(route.request().url()).searchParams;
+    const jobs=f.jobs.filter(j=>(j.item_id??null)===q.get("item_id")&&(!q.has("source")||j.source===q.get("source"))&&(!q.has("scope")||j.scope===q.get("scope"))).map((j,slot)=>({...j,slot}));
+    const details=q.has("scope")||q.has("item_id");
+    return route.fulfill({json:{epoch:f.refresh.epoch,revision:f.refresh.revision,reset:true,total:jobs.length,pages:1,jobs:details?jobs:[],scopes:details?[]:jobs.map(j=>({source:j.source,scope:j.scope,failed:!!j.error,description:j.error?`Incomplete · ${j.github?.component??j.source}: ${j.error}`:j.state}))}});
+  });
+  await page.route("**/api/item?*",route=>{
+    const id=new URL(route.request().url()).searchParams.get("id")!;
+    return route.fulfill({json:{...f.data.snapshot.items.find(i=>i.id===id),neighborhood:neighborhood(f,[id])}});
+  });
+  await page.route("**/api/evidence",route=>route.fulfill({json:neighborhood(f,route.request().postDataJSON().ids)}));
+  await page.route("**/api/palette",route=>route.fulfill({json:f.data.snapshot.items.slice(0,100).map(({raw,description,...item})=>item)}));
+  await page.route("**/api/scopes",route=>route.fulfill({json:[]}));
+}
+export function workspace(): Fixture {
   const titles = [
     "Improve workspace onboarding",
     "Upgrade internal auth package",
@@ -42,15 +70,19 @@ export function workspace(): AppState {
     description:
       "Synthetic browser-test record. All integration behavior remains read-only.",
     updated_at: "2026-11-04T12:00:00Z",
-    ci: i === 4 ? "Failed: integration tests" : "4 checks passed",
+    ci: { outcome: i === 4 ? "Failed" : "Passed", total: 1, failures: i === 4 ? ["integration tests"] : [] },
+    head: "abc123",
+    checks: [{ source: "CheckRun", name: "integration tests", status: i === 4 ? "FAILURE" : "SUCCESS", outcome: i === 4 ? "Failed" : "Passed", url: null }],
     merge_status: "CLEAN",
+    work_evidence: {show_delivery: stages[i] === "Done", requirements: [], implementations: {}},
     raw: {},
   }));
   return {
+    jobs: [],
     refresh: {
       epoch: 1,
       revision: 1,
-      jobs: [],
+      job_count: 0,
       background_refresh: false,
       github_refresh: false,
       syncing: false,
@@ -74,7 +106,14 @@ export function workspace(): AppState {
       preferences: {
         favorites: [],
         filter: { ...defaultFilter, include_done: true },
-        views: { "Daily standup": { ...defaultFilter, group: "Developer" } },
+        columns: {},
+        views: {
+          "Daily standup": {
+            path: "/work",
+            params: {},
+            filter: { ...defaultFilter, group: "Developer" },
+          },
+        },
         default_view: null,
       },
       database: "/synthetic/falcon.sqlite",
@@ -85,6 +124,7 @@ export function workspace(): AppState {
       revision: 1,
       snapshot: {
         synced_at: "2026-11-04T12:00:00Z",
+        item_count:items.length,edge_count:1,
         items,
         edges: [
           {
@@ -95,13 +135,13 @@ export function workspace(): AppState {
             evidence: "depends-on: acme/platform#43 @merged",
           },
         ],
-        repositories: [],
+        repository_count: 0,
         errors: [],
       },
     },
   };
 }
-export function rows(data: AppState): WorkRow[] {
+export function rows(data: Fixture): WorkRow[] {
   return data.data.snapshot.items.map((item) => ({
     item,
     roles: [],
@@ -114,6 +154,7 @@ export function rows(data: AppState): WorkRow[] {
 export function workResult(selected: WorkRow[]) {
   return {
     rows: selected,
+    edges:selected.flatMap(r=>r.blockers),
     total: selected.length,
     offset: 0,
     limit: 100,
@@ -131,6 +172,22 @@ export function delivery(): DeliveryReport {
     observed_at: "2026-11-04T12:00:00Z",
   };
   const release: ReleaseReport = {
+    investigation: {
+      previous: null,
+      sha: "abc123",
+      prs: ["github:acme/platform#43"],
+      tickets: [],
+      cached_prs: [],
+      filtered_out: false,
+      coverage: {advisories:status, deployments:status, release:status, inventory:status, work:status, inventory_commit:'abc123', affected:1, unknown:0},
+      membership_status: status,
+      status: "Affected",
+      requirements: [],
+      checks: [],
+      changes: null,
+      gaps: [],
+      attempts: [JSON.stringify(["deployment", "acme/platform", "101"])],
+    },
     release: {
       tag: "v1.4.0",
       url: "https://github.com/acme/platform/releases/tag/v1.4.0",
@@ -159,6 +216,7 @@ export function delivery(): DeliveryReport {
       notes: [],
     },
     exposure: ["Affected"],
+    matches: [[{ecosystem:'npm', name:'@acme/auth', version:'2.4.1', evidence:'bun.lock', resolved:true}]],
     internal: [],
   };
   return {
@@ -169,6 +227,8 @@ export function delivery(): DeliveryReport {
       releases: status,
       upcoming: status,
     },
+    page:0, pages:1, page_size:10, release_count:1, deployment_count:1, environment_counts:{production:1},
+    published:[{tag:release.release.tag,published_at:release.release.published_at,inventory:status,prs:release.investigation.prs?.length ?? null,status:release.investigation.status,exposure:release.exposure}],
     notes: ["Synthetic browser-test release evidence"],
     advisories: [
       {
@@ -182,9 +242,12 @@ export function delivery(): DeliveryReport {
         url: "https://github.com/advisories",
       },
     ],
+    latest_attempts: [JSON.stringify(["deployment", "acme/platform", "101"])],
     deployments: [
       {
         id: 101,
+        release_tag: "v1.4.0",
+        outcome: "success",
         environment: "production",
         sha: "abc123",
         reference: "v1.4.0",
@@ -196,6 +259,19 @@ export function delivery(): DeliveryReport {
     releases: [release],
     upcoming: {
       ...release,
+      investigation: {
+        ...release.investigation,
+        sha: "def456",
+        coverage: {...release.investigation.coverage, inventory_commit:'def456', affected:0},
+        previous: "v1.4.0",
+        membership_status: status,
+        status: "Clear",
+        requirements: [],
+        checks: [],
+        changes: ["npm · @acme/auth: 2.4.1 → 2.5.0"],
+        gaps: [],
+        attempts: [],
+      },
       release: {
         ...release.release,
         tag: "main",
@@ -209,16 +285,16 @@ export function delivery(): DeliveryReport {
         },
       },
       exposure: ["Unaffected"],
+      matches: [[{...release.matches[0][0], version:'2.5.0'}]],
     },
     fixes: [null],
-    changes: ["npm · @acme/auth: 2.4.1 → 2.5.0"],
+    consumers: [],
   };
 }
 
-export function metrics(data: AppState) {
+export function metrics(data: Fixture) {
   const dimension = (dimension: string, label: string) => ({
     total: 1,
-    highlights: [] as import("../src/metrics/report").GroupCount[],
     groups: [
       {
         dimension,
@@ -238,21 +314,26 @@ export function metrics(data: AppState) {
     { dimension: "Developer", label: "Alex Morgan", count },
   ];
   return {
+    definitions: {},
     dimensions: {
       Summary: dimension("Summary", "Review backlog"),
       Developer: dimension("Developer", "Alex Morgan"),
+      Source: dimension("Source", "GitHub"),
+      Scope: dimension("Scope", "acme/platform"),
+      Status: dimension("Status", "Review"),
       CI: {
         total: 0,
         groups: [] as import("../src/metrics/report").GroupCount[],
-        highlights: [] as import("../src/metrics/report").GroupCount[],
       },
     },
     trends: {},
     previous_start: "2026-10-26",
     previous_end: "2026-10-31",
     pull_requests: {
+      through: "2026-11-05T12:00:00Z", state_counts:{},
+      matching:0,
       reviews: {
-        items: [],
+        diff_count:0,max_wait:1,
         diffs: [],
         timing: {},
         rounds: 0,
@@ -283,19 +364,17 @@ export function metrics(data: AppState) {
         observed_hours: {},
       },
     },
-    metrics: [
-      { dimension: "Summary", label: "Review backlog", items: [item.id] },
-      { dimension: "Developer", label: "Alex Morgan", items: [item.id] },
-    ],
+    matching:1,
     points: [
       { at: "2026-11-02T12:00:00Z", counts: counts(2) },
       { at: "2026-11-04T12:00:00Z", counts: counts(1) },
     ],
+    weekly: [{ at: "2026-11-04T12:00:00Z", counts: counts(1) }],
     baseline: { at: "2026-10-31T12:00:00Z", counts: counts(3) },
     observed_at: "2026-11-04T12:00:00Z",
     start: "2026-11-01",
     end: "2026-11-06",
     items: [item],
-    edges: data.data.snapshot.edges,
+    get detail(){return {items:this.items,edges:data.data.snapshot.edges}},
   };
 }

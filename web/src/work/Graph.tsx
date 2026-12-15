@@ -1,26 +1,27 @@
-import {
-  MarkerType,
-  Position,
-  type Node,
-  type Edge as FlowEdge,
-} from "@xyflow/react";
-import GraphCanvas from "../GraphCanvas";
-import { StatusChip } from "../StatusChip";
+import { MarkerType, Position, type Edge as FlowEdge } from "@xyflow/react";
+import GraphCanvas, { type GraphNode } from "../GraphCanvas";
+import { workTarget } from "../components/collection/Record";
+import { StatusChip } from "../components/domain/StatusChip";
 import type { BrowserNode } from "../browser/model";
 import type { Edge } from "../types";
 import { stageName } from "../types";
 import type { Entry } from "./presentation";
+import { inspectionPatch, patchRoute } from "../navigation";
 
 export default function Graph({
   entries,
   parent,
   edges,
   select,
+  favorite,
+  favorites,
 }: {
   entries: Entry[];
   parent?: BrowserNode;
   edges: Edge[];
   select: (id: string) => void;
+  favorite: (id: string) => void;
+  favorites: string[];
 }) {
   const items = [
     ...new Map(
@@ -36,14 +37,22 @@ export default function Graph({
                     ? entry.groups[0]
                     : stageName(item.stage),
                 facts: (
-                  <StatusChip
-                    domain="workflow"
-                    stage={item.stage}
-                    value={item.source_status}
-                    compact
-                  />
+                  <>
+                    <StatusChip
+                      domain="workflow"
+                      stage={item.stage}
+                      value={item.source_status}
+                      compact
+                    />
+                    <StatusChip domain="ci" value={item.ci} compact />
+                  </>
                 ),
-                open: () => select(item.id),
+                target: workTarget(
+                  item,
+                  select,
+                  favorite,
+                  favorites.includes(item.id),
+                ),
               }))
             : [
                 {
@@ -59,7 +68,7 @@ export default function Graph({
                         .join(" · ")}
                     </>
                   ),
-                  open: entry.open,
+                  target: entry.target,
                 },
               ],
         )
@@ -68,7 +77,7 @@ export default function Graph({
   ];
   const groups = [...new Set(items.map((item) => item.group))];
   const positions = new Map<string, number>();
-  const nodes: Node[] = items.map((item) => {
+  const nodes: GraphNode[] = items.map((item) => {
     const row = positions.get(item.group) ?? 0;
     positions.set(item.group, row + 1);
     return {
@@ -78,6 +87,7 @@ export default function Graph({
         y: row * 160,
       },
       data: {
+        target: item.target,
         label: (
           <div className="graph-node">
             <small>{item.subtitle}</small>
@@ -105,7 +115,12 @@ export default function Graph({
       type: "step",
       markerEnd: { type: MarkerType.ArrowClosed },
       style: {
-        stroke: edge.relation === "Related" ? "var(--muted)" : "var(--blue)",
+        stroke:
+          edge.relation === "DependsOn"
+            ? "var(--amber)"
+            : edge.relation === "Related"
+              ? "var(--muted)"
+              : "var(--blue)",
       },
     }));
   if (parent) {
@@ -138,7 +153,20 @@ export default function Graph({
     <GraphCanvas
       nodes={nodes}
       edges={links}
-      select={(id) => items.find((item) => item.id === id)?.open()}
+      inspectEdge={(id) => {
+        const edge = links.find((link) => link.id === id);
+        if (!edge) return;
+        if (edge.source === parent?.id)
+          items.find((item) => item.id === edge.target)?.target.inspect();
+        else
+          patchRoute(
+            inspectionPatch(edge.source, {
+              detailTab: "Relationships",
+              "rel.node": edge.target,
+              "rel.view": "List",
+            }),
+          );
+      }}
       legend={
         parent ? "Hierarchy & declared relationships" : "Explicit relationships"
       }

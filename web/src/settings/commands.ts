@@ -7,6 +7,7 @@ export const sections = {
   Developers: "Developers",
   Views: "Saved views",
   Storage: "Storage & sync",
+  Logs: "Logs",
   Advanced: "Advanced",
 } satisfies Record<SettingsPage, string>;
 export const settingsRoute = (page: SettingsPage) =>

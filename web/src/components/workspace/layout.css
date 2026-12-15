@@ -1,0 +1,131 @@
+.work-page,
+.delivery-page {
+  padding: 22px var(--gutter) 10px;
+  margin: 0 auto;
+  width: 100%;
+  min-height: 0;
+  flex: 1;
+}
+.page-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+}
+.page-heading p {
+  color: var(--muted);
+  font-size: var(--type-body);
+}
+.eyebrow {
+  font-size: var(--type-micro);
+  letter-spacing: 1.7px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 9px;
+}
+.heading-dot {
+  display: inline-block;
+  margin-left: 5px;
+}
+.metric {
+  background: var(--panel);
+  border: 1px solid var(--separator);
+  padding: var(--inset);
+  border-radius: var(--corner-panel);
+  text-align: left;
+  min-width: 0;
+  flex: 1 1 180px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  align-items: center;
+  row-gap: 2px;
+  overflow-wrap: anywhere;
+  position: relative;
+  overflow: hidden;
+}
+.metric-top {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  font-size: var(--type-body);
+  color: var(--muted);
+}
+.metric-top svg {
+  flex: none;
+  opacity: 0.85;
+}
+.metric strong {
+  padding-block: var(--control-pad);
+  font-size: var(--type-heading);
+  font-weight: 500;
+  color: var(--text);
+  letter-spacing: -1.2px;
+  display: block;
+  line-height: 1.15;
+  margin: 0;
+}
+.metric small {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: var(--type-meta);
+}
+.save-view-modal {
+  width: 440px;
+  padding: 34px;
+}
+.save-view-modal h2 {
+  margin-bottom: 12px;
+}
+.save-view-modal .button-row {
+  justify-content: flex-end;
+  margin-top: 22px;
+}
+.page-heading {
+  margin-bottom: 14px;
+}
+.heading-dot {
+  width: 0.17em;
+  height: 0.17em;
+  background: var(--accent);
+}
+.page-heading p {
+  margin-top: 2px;
+}
+.release-content,
+td,
+.nav-item,
+.view-tabs button,
+.button {
+  font-size: var(--type-body);
+}
+.column-title h2,
+.graph-node strong {
+  font-size: var(--type-body);
+}
+.work-page > .page-heading,
+.delivery-page > .page-heading {
+  min-width: 0;
+}
+@media (max-width: 760px) {
+  .page-heading h1 {
+    font-size: var(--type-heading);
+  }
+  .page-heading p {
+    font-size: var(--type-meta);
+  }
+  .eyebrow {
+    font-size: var(--type-micro);
+  }
+  .work-page,
+  .delivery-page {
+    padding: 12px var(--gutter) 6px;
+  }
+  .page-heading {
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+  .page-heading h1 {
+    font-size: var(--type-subtitle);
+  }
+}

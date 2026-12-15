@@ -3,12 +3,13 @@ use axum::{
     body::Body,
     http::{Request, StatusCode},
 };
-use falcon_core::{model::*, settings::SettingsDraft, store::Store};
+use falcon_core::{model::*, settings::SettingsDraft};
+use falcon_storage::Store;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 use tower::ServiceExt;
 
@@ -17,10 +18,185 @@ fn state() -> AppState {
     let runtime = Runtime::new(store).unwrap();
     let (events, _) = tokio::sync::broadcast::channel(8);
     AppState {
-        runtime: Arc::new(Mutex::new(runtime)),
+        runtime: Arc::new(falcon_application::runtime::Shared::new(runtime)),
         events,
         shutdown: tokio_util::sync::CancellationToken::new(),
     }
+}
+
+#[tokio::test]
+async fn job_pages_reconcile_skipped_progress_retries_and_epoch_changes() {
+    let state = state();
+    let epoch = state.runtime.read().version.0;
+    let read = async |query: &str| {
+        let (status, result) = call(
+            &state,
+            "GET",
+            &format!("/api/sync/jobs?{query}"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        result
+    };
+    {
+        let mut r = state.runtime.write();
+        r.config.repositories = vec!["org/app".into(), "org/other".into()];
+        let connections = falcon_sources::Connections::new(&r.config);
+        for scope in ["org/app", "org/other"] {
+            let identity = connections
+                .get(&falcon_sources::Scope {
+                    source: Source::GitHub,
+                    scope: scope.into(),
+                })
+                .unwrap()
+                .clone();
+            for component in falcon_sources::GitHubComponent::ALL {
+                r.jobs.push(crate::sync::SyncJob {
+                    source: Source::GitHub,
+                    scope: scope.into(),
+                    item_id: None,
+                    identity: identity.clone(),
+                    delivery_revoked: false,
+                    state: "Succeeded".into(),
+                    last_success: None,
+                    error: None,
+                    github: Some(falcon_sources::GitHubProgress {
+                        component,
+                        next_due: 0,
+                        cursor: falcon_sources::GitHubCursor {
+                            initialized: true,
+                            seen: vec!["private".into()],
+                            ..Default::default()
+                        },
+                    }),
+                });
+            }
+        }
+        r.refresh_revision = 1;
+    }
+    let first = read("source=GitHub").await;
+    assert_eq!(first["total"], 2);
+    assert_eq!(first["jobs"], json!([]));
+    let second = read("scope=org/app&page=1").await;
+    assert_eq!(second["total"], 7);
+    assert_eq!(second["jobs"].as_array().unwrap().len(), 2);
+    assert!(!second.to_string().contains("private"));
+    for (revision, phase) in [
+        (2, "Running"),
+        (3, "Failed"),
+        (4, "Running"),
+        (5, "Succeeded"),
+    ] {
+        {
+            let mut r = state.runtime.write();
+            r.jobs[6].state = phase.into();
+            r.jobs[6].error = (phase == "Failed").then(|| "timeout".into());
+            r.refresh_revision = revision;
+        }
+        let delta = read(&format!("epoch={epoch}&since=1")).await;
+        assert_eq!(delta["reset"], false);
+        assert_eq!(delta["scopes"].as_array().unwrap().len(), 1);
+        assert_eq!(delta["scopes"][0]["failed"], phase == "Failed");
+        let details = read(&format!("epoch={epoch}&since=1&scope=org/app&page=1")).await;
+        assert_eq!(details["jobs"].as_array().unwrap().len(), 1);
+        assert_eq!(details["jobs"][0]["slot"], 6);
+        assert_eq!(details["jobs"][0]["state"], phase);
+    }
+    assert_eq!(
+        read(&format!("epoch={epoch}&since=5")).await["scopes"],
+        json!([])
+    );
+    assert_eq!(read("epoch=999&since=5").await["reset"], true);
+    {
+        let mut r = state.runtime.write();
+        r.jobs[6].state = "Superseded".into();
+        r.refresh_revision += 1;
+    }
+    let reset = read(&format!("epoch={epoch}&since=5&scope=org/app&page=1")).await;
+    assert_eq!(reset["reset"], true);
+    assert_eq!(reset["total"], 6);
+}
+
+#[tokio::test]
+async fn repository_pages_keep_totals_and_exact_off_page_detail() {
+    let state = state();
+    {
+        let mut r = state.runtime.write();
+        r.config.repositories = vec!["org/app".into()];
+        let mut repo = Repository {
+            name: "org/app".into(),
+            ..Default::default()
+        };
+        repo.observe(
+            RepositoryObservation {
+                releases: ComponentOutcome::Fresh(
+                    (1..=200)
+                        .map(|i| ReleaseObservation {
+                            tag: format!("v{i}"),
+                            published_at: format!("{i:03}"),
+                            resolved_commit: ComponentOutcome::Fresh(ResolvedCommit {
+                                sha: format!("sha{i}"),
+                                tree_sha: None,
+                            }),
+                            pull_requests: ComponentOutcome::Fresh(
+                                (0..100).map(|j| format!("pr-{i}-{j}")).collect(),
+                            ),
+                            ..Default::default()
+                        })
+                        .collect(),
+                ),
+                deployments: ComponentOutcome::Fresh(
+                    (1..=200)
+                        .map(|i| Deployment {
+                            id: Some(i),
+                            sha: format!("sha{i}"),
+                            created_at: format!("{i:03}"),
+                            environment: "prod".into(),
+                            reference: String::new(),
+                            state: "success".into(),
+                            ancestors: vec![],
+                            observed_success: true,
+                            url: String::new(),
+                        })
+                        .collect(),
+                ),
+                ..Default::default()
+            },
+            "now",
+        );
+        r.snapshot.repositories.push(repo);
+    }
+    let read = async |query: &str| {
+        let (_, mut result) = call(
+            &state,
+            "GET",
+            &format!("/api/delivery/repositories?repo=org/app&{query}"),
+            Value::Null,
+        )
+        .await;
+        result["repositories"][0].take()
+    };
+    let overview = read("").await;
+    assert_eq!(overview["release_count"], 200);
+    assert_eq!(overview["deployment_count"], 200);
+    assert_eq!(overview["releases"].as_array().unwrap().len(), 1);
+    assert_eq!(overview["deployments"].as_array().unwrap().len(), 1);
+    let page = read("kind=releases&page=19").await;
+    assert_eq!(page["pages"], 20);
+    assert_eq!(page["published"][9]["tag"], "v1");
+    assert_eq!(page["published"][9]["prs"], 100);
+    let selected = read("kind=release&tag=v2").await;
+    assert_eq!(selected["releases"][0]["investigation"]["previous"], "v1");
+    assert_eq!(selected["deployments"][0]["id"], 2);
+    let history = read("kind=deployments&environment=prod&page=1").await;
+    assert_eq!(history["deployments"].as_array().unwrap().len(), 10);
+    assert_eq!(history["deployments"][0]["release_tag"], "v190");
+    let old = read(
+        "kind=deployments&environment=prod&deployment=%5B%22deployment%22,%22org/app%22,%221%22%5D",
+    )
+    .await;
+    assert_eq!(old["releases"][0]["release"]["tag"], "v1");
 }
 
 #[tokio::test]
@@ -50,11 +226,17 @@ async fn delivery_merge_checkpoint_and_api_preserve_failed_evidence_and_expose_s
         ..Default::default()
     };
     {
-        let mut runtime = state.runtime.lock().unwrap();
-        runtime.config.repositories = vec![scope.scope.clone()];
-        let config = runtime.config.clone();
-        runtime.store.save("config", &config).unwrap();
-        crate::sync::merge(
+        let mut runtime = state.runtime.write();
+        runtime
+            .apply_settings(SettingsDraft {
+                config: Config {
+                    repositories: vec![scope.scope.clone()],
+                    ..Default::default()
+                },
+                preferences: Default::default(),
+            })
+            .unwrap();
+        falcon_application::sync::Catalog::default().merge(
             &mut runtime.snapshot,
             &scope,
             falcon_sources::ScopeResult {
@@ -93,14 +275,20 @@ async fn delivery_merge_checkpoint_and_api_preserve_failed_evidence_and_expose_s
             },
         );
     }
-    let (_, initial) = call(&state, "GET", "/api/delivery", Value::Null).await;
+    let (_, initial) = call(
+        &state,
+        "GET",
+        "/api/delivery/repositories?repo=org/repo",
+        Value::Null,
+    )
+    .await;
     assert_eq!(
         initial["repositories"][0]["releases"][0]["exposure"],
         json!(["Unaffected"])
     );
     {
-        let mut runtime = state.runtime.lock().unwrap();
-        crate::sync::merge(
+        let mut runtime = state.runtime.write();
+        falcon_application::sync::Catalog::default().merge(
             &mut runtime.snapshot,
             &scope,
             falcon_sources::ScopeResult {
@@ -131,9 +319,12 @@ async fn delivery_merge_checkpoint_and_api_preserve_failed_evidence_and_expose_s
             .checkpoint(&snapshot, &Vec::<crate::sync::SyncJob>::new())
             .unwrap();
         runtime.snapshot = runtime.store.load_snapshot().unwrap();
+        runtime.delivery_revision += 1;
     }
     let (_, persisted) = call(&state, "GET", "/api/state", Value::Null).await;
-    let repo = &persisted["data"]["snapshot"]["repositories"][0];
+    assert_eq!(persisted["data"]["snapshot"]["repository_count"], 1);
+    assert!(persisted["data"]["snapshot"].get("repositories").is_none());
+    let repo = serde_json::to_value(&state.runtime.write().snapshot.repositories[0]).unwrap();
     assert_eq!(repo["advisories"]["value"][0]["id"], "GHSA-test");
     assert_eq!(repo["releases"]["status"]["state"], "Failed");
     assert!(repo["releases"]["status"]["last_success"].is_string());
@@ -141,7 +332,13 @@ async fn delivery_merge_checkpoint_and_api_preserve_failed_evidence_and_expose_s
         repo["upcoming"]["value"]["resolved_commit"]["value"]["sha"],
         "sha2"
     );
-    let (_, delivery) = call(&state, "GET", "/api/delivery", Value::Null).await;
+    let (_, delivery) = call(
+        &state,
+        "GET",
+        "/api/delivery/repositories?repo=org/repo",
+        Value::Null,
+    )
+    .await;
     let report = &delivery["repositories"][0];
     assert_eq!(report["releases"][0]["release"]["tag"], "v1");
     assert_eq!(report["deployments"][0]["state"], "success");
@@ -158,8 +355,15 @@ async fn delivery_merge_checkpoint_and_api_preserve_failed_evidence_and_expose_s
         report["upcoming"]["release"]["inventory"]["status"]["state"],
         "Failed"
     );
-    assert_eq!(report["changes"], Value::Null);
-    assert_eq!(report["fixes"], json!([null]));
+    assert_eq!(report["upcoming"]["investigation"]["changes"], Value::Null);
+    let (_, security) = call(
+        &state,
+        "GET",
+        "/api/delivery/repositories?repo=org/repo&kind=security",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(security["repositories"][0]["fixes"], json!([null]));
     assert_eq!(
         report["upcoming"]["release"]["resolved_commit"]["value"]["sha"],
         "sha2"
@@ -176,10 +380,27 @@ async fn delivery_merge_checkpoint_and_api_preserve_failed_evidence_and_expose_s
         report["upcoming"]["release"]["pull_requests"]["status"]["state"],
         "Fresh"
     );
+    assert_eq!(
+        report["upcoming"]["investigation"]["membership_status"],
+        report["components"]["releases"]
+    );
+    let (_, matrix) = call(&state, "GET", "/api/delivery/matrix", Value::Null).await;
+    assert_eq!(matrix["rows"][0]["sha"], "sha2");
+    for view in [&matrix["rows"][0], &report["upcoming"]["investigation"]] {
+        assert_eq!(view.get("prs"), Some(&Value::Null));
+        assert_eq!(view["tickets"], json!([]));
+        assert_eq!(view["cached_prs"], json!(["github:org/repo#2"]));
+        assert_eq!(
+            view["coverage"]["advisories"],
+            report["components"]["advisories"]
+        );
+        assert_eq!(view["coverage"]["work"], report["components"]["releases"]);
+        assert_eq!(view["coverage"]["unknown"], 1);
+    }
     // An ordinary work-only result never fabricates delivery success or clears failures.
     {
-        let mut runtime = state.runtime.lock().unwrap();
-        crate::sync::merge(
+        let mut runtime = state.runtime.write();
+        falcon_application::sync::Catalog::default().merge(
             &mut runtime.snapshot,
             &scope,
             falcon_sources::ScopeResult {
@@ -190,10 +411,16 @@ async fn delivery_merge_checkpoint_and_api_preserve_failed_evidence_and_expose_s
             },
         );
     }
-    let (_, unchanged) = call(&state, "GET", "/api/delivery", Value::Null).await;
+    let (_, unchanged) = call(
+        &state,
+        "GET",
+        "/api/delivery/repositories?repo=org/repo",
+        Value::Null,
+    )
+    .await;
     assert_eq!(unchanged, delivery);
     {
-        let mut runtime = state.runtime.lock().unwrap();
+        let mut runtime = state.runtime.write();
         runtime.snapshot.repositories[0].observe(
             RepositoryObservation {
                 upcoming: ComponentOutcome::Fresh(Some(ReleaseObservation {
@@ -207,8 +434,15 @@ async fn delivery_merge_checkpoint_and_api_preserve_failed_evidence_and_expose_s
             },
             "third",
         );
+        runtime.delivery_revision += 1;
     }
-    let (_, unavailable) = call(&state, "GET", "/api/delivery", Value::Null).await;
+    let (_, unavailable) = call(
+        &state,
+        "GET",
+        "/api/delivery/repositories?repo=org/repo",
+        Value::Null,
+    )
+    .await;
     let candidate = &unavailable["repositories"][0]["upcoming"]["release"];
     assert_eq!(candidate["resolved_commit"]["status"]["state"], "Failed");
     assert_eq!(candidate["resolved_commit"]["value"]["sha"], "sha2");
@@ -220,8 +454,8 @@ async fn delivery_merge_checkpoint_and_api_preserve_failed_evidence_and_expose_s
     );
     assert_eq!(candidate["pull_requests"]["status"]["state"], "Failed");
     {
-        let mut runtime = state.runtime.lock().unwrap();
-        crate::sync::merge(
+        let mut runtime = state.runtime.write();
+        falcon_application::sync::Catalog::default().merge(
             &mut runtime.snapshot,
             &scope,
             falcon_sources::ScopeResult {
@@ -238,7 +472,14 @@ async fn delivery_merge_checkpoint_and_api_preserve_failed_evidence_and_expose_s
             },
         );
     }
-    let (_, cleared) = call(&state, "GET", "/api/delivery", Value::Null).await;
+    state.runtime.write().delivery_revision += 1;
+    let (_, cleared) = call(
+        &state,
+        "GET",
+        "/api/delivery/repositories?repo=org/repo",
+        Value::Null,
+    )
+    .await;
     for component in ["releases", "advisories", "deployments"] {
         assert_eq!(cleared["repositories"][0][component], json!([]));
         assert_eq!(
@@ -269,7 +510,7 @@ async fn delivery_api_uses_one_package_identity_from_persisted_inventory_evidenc
         ..Default::default()
     };
     {
-        let mut runtime = state.runtime.lock().unwrap();
+        let mut runtime = state.runtime.write();
         runtime.config.repositories = vec!["org/consumer".into(), "org/owner".into()];
         let mut consumer = Repository {
             name: "org/consumer".into(),
@@ -322,7 +563,7 @@ async fn delivery_api_uses_one_package_identity_from_persisted_inventory_evidenc
             },
             "observed",
         );
-        runtime.snapshot.repositories = vec![consumer, owner];
+        runtime.snapshot.repositories = vec![consumer, owner].into();
         let snapshot = runtime.snapshot.clone();
         runtime
             .store
@@ -330,7 +571,13 @@ async fn delivery_api_uses_one_package_identity_from_persisted_inventory_evidenc
             .unwrap();
         runtime.snapshot = runtime.store.load_snapshot().unwrap();
     }
-    let (status, result) = call(&state, "GET", "/api/delivery", Value::Null).await;
+    let (status, result) = call(
+        &state,
+        "GET",
+        "/api/delivery/repositories?repo=org/consumer",
+        Value::Null,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     let report = &result["repositories"][0];
     for release in [&report["releases"][0], &report["upcoming"]] {
@@ -340,7 +587,7 @@ async fn delivery_api_uses_one_package_identity_from_persisted_inventory_evidenc
             assert_eq!(link["repositories"], json!(["org/owner"]));
         }
     }
-    assert_eq!(report["changes"], json!([]));
+    assert_eq!(report["upcoming"]["investigation"]["changes"], json!([]));
     assert_eq!(
         report["releases"][0]["release"]["inventory"]["value"]["dependencies"][1]["name"],
         "foo__bar"
@@ -348,24 +595,141 @@ async fn delivery_api_uses_one_package_identity_from_persisted_inventory_evidenc
 }
 
 #[tokio::test]
+async fn scoped_investigation_uses_matrix_history_and_only_matches_resolved_commits() {
+    let state = state();
+    let release = |tag: &str, sha: &str| ReleaseObservation {
+        tag: tag.into(),
+        published_at: tag.into(),
+        resolved_commit: ComponentOutcome::Fresh(ResolvedCommit {
+            sha: sha.into(),
+            tree_sha: None,
+        }),
+        inventory: ComponentOutcome::Fresh(Inventory {
+            commit: "inventory".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let attempt = |id, sha: &str| Deployment {
+        id: Some(id),
+        sha: sha.into(),
+        reference: "v2".into(),
+        environment: "prod".into(),
+        created_at: format!("2026-11-0{id}"),
+        state: "success".into(),
+        observed_success: true,
+        ancestors: vec![],
+        url: String::new(),
+    };
+    {
+        let mut runtime = state.runtime.write();
+        runtime.config.repositories = vec!["org/first".into(), "org/app".into()];
+        let mut first = Repository {
+            name: "org/first".into(),
+            ..Default::default()
+        };
+        first.observe(
+            RepositoryObservation {
+                releases: ComponentOutcome::Fresh(vec![release("other", "other")]),
+                ..Default::default()
+            },
+            "now",
+        );
+        let mut app = Repository {
+            name: "org/app".into(),
+            ..Default::default()
+        };
+        app.observe(
+            RepositoryObservation {
+                releases: ComponentOutcome::Fresh(vec![
+                    release("v1", "old"),
+                    release("v2", "resolved"),
+                ]),
+                deployments: ComponentOutcome::Fresh(vec![
+                    attempt(1, "resolved"),
+                    attempt(3, "inventory"),
+                    attempt(2, "resolved"),
+                ]),
+                ..Default::default()
+            },
+            "now",
+        );
+        runtime.snapshot.repositories = vec![first, app].into();
+    }
+    let (_, matrix) = call(
+        &state,
+        "GET",
+        "/api/delivery/matrix?kind=published&repo=org%2Fapp",
+        Value::Null,
+    )
+    .await;
+    let path = "/api/delivery/repositories?repo=org%2Fapp&kind=release&tag=v2";
+    let (_, details) = call(&state, "GET", path, Value::Null).await;
+    let repo = &details["repositories"][0];
+    let investigation = &repo["releases"][0]["investigation"];
+    assert_eq!(investigation["previous"], "v1");
+    let row = &matrix["rows"][0];
+    assert_eq!(row["tag"], "v2");
+    for field in ["previous", "changes", "gaps", "status"] {
+        assert_eq!(investigation[field], row[field]);
+    }
+    let (_, overview) = call(
+        &state,
+        "GET",
+        "/api/delivery/repositories?repo=org%2Fapp",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        overview["repositories"][0]["deployments"][0]["release_tag"],
+        Value::Null
+    );
+    assert_eq!(repo["deployments"][1]["release_tag"], "v2");
+    assert_eq!(investigation["attempts"].as_array().unwrap().len(), 2);
+    assert_eq!(investigation["attempts"][0], row["attempts"][0]["id"]);
+    assert_ne!(investigation["attempts"][0], repo["latest_attempts"][0]);
+    {
+        let mut runtime = state.runtime.write();
+        runtime.snapshot.repositories[1]
+            .releases
+            .value
+            .find_mut(|r| r.tag == "v2")
+            .unwrap()
+            .resolved_commit
+            .apply(ComponentOutcome::Failed("timeout".into()), "later");
+        runtime.delivery_revision += 1;
+    }
+    let (_, details) = call(&state, "GET", path, Value::Null).await;
+    let repo = &details["repositories"][0];
+    assert_eq!(repo["deployments"], json!([]));
+    assert!(repo["releases"][0]["investigation"]["attempts"].is_null());
+}
+
+#[tokio::test]
 async fn delivery_before_first_fetch_reports_not_fetched_instead_of_fresh_empty() {
     let state = state();
-    state.runtime.lock().unwrap().config.repositories = vec!["org/repo".into()];
-    let (_, response) = call(&state, "GET", "/api/delivery", Value::Null).await;
+    state.runtime.write().config.repositories = vec!["org/repo".into()];
+    let (_, response) = call(
+        &state,
+        "GET",
+        "/api/delivery/repositories?repo=org/repo",
+        Value::Null,
+    )
+    .await;
     for component in ["releases", "upcoming", "advisories", "deployments"] {
         assert_eq!(
             response["repositories"][0]["components"][component]["state"],
             "NotFetched"
         );
     }
-    assert_eq!(response["repositories"][0]["changes"], Value::Null);
+    assert_eq!(response["repositories"][0]["upcoming"], Value::Null);
 }
 
 #[tokio::test]
 async fn restart_advances_domain_epoch_and_rejects_pre_restart_settings_draft() {
     let state = state();
     {
-        let mut runtime = state.runtime.lock().unwrap();
+        let mut runtime = state.runtime.write();
         runtime.settings_revision = 40;
         let replacement = Runtime::new(Store::open(Path::new(":memory:")).unwrap()).unwrap();
         let old = std::mem::replace(&mut *runtime, replacement);
@@ -386,6 +750,76 @@ async fn restart_advances_domain_epoch_and_rejects_pre_restart_settings_draft() 
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn waiting_preference_write_does_not_block_published_reads_or_sse() {
+    use std::time::Duration;
+    let state = state();
+    let response = api::router(state.clone(), PathBuf::new())
+        .oneshot(
+            Request::builder()
+                .uri("/api/events")
+                .header("host", "localhost")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let mut stream = response.into_body();
+    let shared = state.runtime.clone();
+    let (ready, held) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let writer = tokio::task::spawn_blocking(move || {
+        let mut runtime = shared.write();
+        runtime.status = "not yet published".into();
+        ready.send(()).unwrap();
+        wait.recv_timeout(Duration::from_secs(5))
+    });
+    held.await.unwrap();
+    // Poll the PUT on the only async worker while a slow transaction holds the writer.
+    let put = call(
+        &state,
+        "PUT",
+        "/api/preferences",
+        json!({"favorite":"keep"}),
+    );
+    tokio::pin!(put);
+    tokio::select! {
+        biased;
+        _ = &mut put => panic!("write completed before release"),
+        _ = std::future::ready(()) => {}
+    }
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let (_, initial) = call(&state, "GET", "/api/state", Value::Null).await;
+        assert_eq!(initial["settings"]["revision"], 0);
+        assert_eq!(initial["refresh"]["status"], "Ready");
+        assert_eq!(
+            call(&state, "GET", "/api/scopes", Value::Null).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            call(
+                &state,
+                "POST",
+                "/api/settings/credential",
+                json!({"provider":"Linear"})
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        assert!(state.events.send(api::Notification::Change).is_ok());
+        let frame = stream.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert!(std::str::from_utf8(&frame).unwrap().contains("refresh"));
+    })
+    .await
+    .expect("reads and SSE must progress before release");
+    release.send(()).unwrap();
+    writer.await.unwrap().unwrap();
+    let (status, result) = put.await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(result["settings"]["revision"], 1);
 }
 
 #[tokio::test]
@@ -415,10 +849,275 @@ async fn shutdown_closes_live_event_streams() {
 }
 
 #[tokio::test]
+async fn metrics_pages_sort_all_matching_rows_with_stable_ties_and_missing_values_last() {
+    let state = state();
+    let at = "2026-11-01T04:00:00Z";
+    {
+        let mut runtime = state.runtime.write();
+        runtime.config.repositories = vec!["org/repo".into()];
+        for n in (0..121).rev() {
+            let id = format!("p{n:03}");
+            let added = (n % 7 != 0).then_some(n % 2);
+            runtime.snapshot.items.push(serde_json::from_value(json!({
+                "id":id,"key":id,"title":id,"url":"https://example.com","source":"GitHub",
+                "kind":"PullRequest","scope":"org/repo","stage":"Review","source_status":"OPEN",
+                "people":[],"description":"","updated_at":at,"raw":{"createdAt":at,"additions":added,"deletions":1}
+            })).unwrap());
+        }
+        runtime.persist(Some(at.parse().unwrap())).unwrap();
+    }
+    let mut totals = None;
+    for (options, desc, filtered) in [
+        ("", false, false),
+        ("&pulls.desc=1", true, false),
+        ("&prMeasure=Lines+added", false, true),
+    ] {
+        let mut expected: Vec<_> = (0..121).filter(|n| !filtered || n % 7 != 0).collect();
+        expected.sort_by_key(|n| {
+            if n % 7 == 0 {
+                2
+            } else if desc {
+                1 - n % 2
+            } else {
+                n % 2
+            }
+        });
+        for page in [0, 1, 2, 999] {
+            let path = format!(
+                "/api/metrics?start=2026-11-01&end=2026-11-01&dimension=Pull+requests&pulls.sort=added&pulls.page={page}{options}"
+            );
+            let (status, result) = call(&state, "GET", &path, Value::Null).await;
+            assert_eq!(status, StatusCode::OK);
+            let pr = &result["pull_requests"];
+            assert_eq!(pr["total"]["prs"], 121);
+            assert_eq!(pr["total"]["lines_coverage"], 103);
+            assert_eq!(
+                &pr["total"],
+                totals.get_or_insert_with(|| pr["total"].clone())
+            );
+            assert_eq!(pr["matching"], expected.len());
+            let ids: Vec<_> = pr["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["item"]["id"].as_str().unwrap())
+                .collect();
+            assert_eq!(
+                ids,
+                expected
+                    .iter()
+                    .skip(page.min(2) * 50)
+                    .take(50)
+                    .map(|n| format!("p{n:03}"))
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn shared_identities_agree_across_views_without_multiplying_work_or_review_rounds() {
+    for reversed in [false, true] {
+        let state = state();
+        let mut users: Vec<Developer> = serde_json::from_value(json!([
+            {"name":"Alex","github":["Alice","ALICE","other","reviewer"],"jira":["Exact"],"linear":["UUID"]},
+            {"name":"Team","github":["ALICE","Reviewer"],"jira":["exact"],"linear":["uuid"]},
+            {"name":"Ticket","github":[],"jira":[],"linear":["J-1"]}
+        ])).unwrap();
+        if reversed {
+            users.reverse();
+        }
+        let config = Config {
+            repositories: vec!["org/repo".into()],
+            linear: Some(LinearConfig {
+                teams: vec!["ENG".into()],
+                token_env: "LINEAR_TOKEN".into(),
+            }),
+            users,
+            ..Default::default()
+        };
+        let (_, validation) = call(
+            &state,
+            "POST",
+            "/api/settings/validate",
+            json!({"config":config,"preferences":Preferences::default()}),
+        )
+        .await;
+        let alex = if reversed { 2 } else { 0 };
+        assert_eq!(
+            validation["overlaps"][alex],
+            json!({"GitHub":["Team"],"Linear":[],"Jira":[]})
+        );
+        {
+            let mut r = state.runtime.write();
+            r.config = config;
+            let pr:Item=serde_json::from_value(json!({
+                "id":"p","key":"PR1","title":"Change","url":"","source":"GitHub","kind":"PullRequest","scope":"org/repo","stage":"Review","source_status":"OPEN",
+                "people":["aLiCe","OTHER","ReViewer"],"description":"","updated_at":"2026-11-04T10:00:00Z",
+                "raw":{"author":{"login":"aLiCe"},"reviewRequests":[{"login":"ReViewer"}],"reviews":[{"author":{"login":"REVIEWER"},"submittedAt":"2026-11-04T09:00:00Z","state":"APPROVED"}]}
+            })).unwrap();
+            let mut ticket = pr.clone();
+            ticket.id = "t".into();
+            ticket.kind = Kind::Ticket;
+            ticket.source = Source::Linear;
+            ticket.scope = "ENG".into();
+            ticket.people = vec!["J-1".into()];
+            ticket.raw = json!({});
+            let mut other = pr.clone();
+            other.id = "unmapped".into();
+            other.people = vec!["Guest".into()];
+            other.raw = json!({"author":{"login":"Guest"}});
+            r.snapshot.items = vec![pr, ticket, other].into();
+            let mut repo = Repository {
+                name: "org/repo".into(),
+                ..Default::default()
+            };
+            let mut release = Release {
+                tag: "v1".into(),
+                ..Default::default()
+            };
+            release.pull_requests.apply(
+                ComponentOutcome::Fresh(vec!["p".into(), "unmapped".into()]),
+                "then",
+            );
+            repo.releases
+                .apply(ComponentOutcome::Fresh([release.clone()].into()), "then");
+            release.tag = "main".into();
+            repo.upcoming
+                .apply(ComponentOutcome::Fresh(Some(release)), "then");
+            r.snapshot.repositories = [repo].into();
+            r.snapshot.edges = serde_json::from_value(
+                json!([{"from":"p","to":"t","relation":"Implements","evidence":"J-1"}]),
+            )
+            .unwrap();
+            let obs = Observation {
+                observed_at: "2026-11-04T12:00:00Z".parse().unwrap(),
+                snapshot: r.snapshot.clone(),
+            };
+            r.store
+                .commit_observation(&obs, &Vec::<crate::sync::SyncJob>::new())
+                .unwrap();
+        }
+        for name in ["Team", "Alex"] {
+            let (_, work) = call(
+                &state,
+                "POST",
+                "/api/query",
+                json!({"developer":name,"text":format!("dev:{name}"),"group":"Developer"}),
+            )
+            .await;
+            assert_eq!(work["total"], 1);
+            let row = &work["rows"][0];
+            assert_eq!(row["groups"].as_array().unwrap().len(), 3);
+            assert_eq!(
+                row["roles"],
+                json!(["Author", "Review requested", "Reviewer"])
+            );
+            assert_eq!(row["children"][0]["id"], "t");
+            let (_, inbox) = call(
+                &state,
+                "GET",
+                &format!("/api/inbox?developer={name}"),
+                Value::Null,
+            )
+            .await;
+            assert_eq!(inbox["total"], 1);
+            assert_eq!(inbox["rows"][0]["requested"], true);
+            let (_, palette) = call(&state, "POST", "/api/palette", json!({"text":name})).await;
+            let (_, detail) = call(&state, "GET", "/api/item?id=p", Value::Null).await;
+            assert_eq!(palette[0]["profiles"], detail["author_profiles"]);
+            assert_eq!(detail["author_profiles"].as_array().unwrap().len(), 2);
+            let (_,filtered)=call(&state,"GET",&format!("/api/metrics?start=2026-11-04&end=2026-11-04&dimension=Reviews&developer={name}&item=p"),Value::Null).await;
+            assert_eq!(filtered["pull_requests"]["reviews"]["rounds"], 1);
+            assert_eq!(filtered["pull_requests"]["total"]["prs"], 1);
+            assert_eq!(filtered["detail"]["items"][0]["id"], "p");
+            let evidence = &filtered["detail"]["items"][0]["work_evidence"];
+            assert_eq!(evidence["show_delivery"], false);
+            assert_eq!(
+                filtered["detail"]["items"][0]["author_profiles"],
+                detail["author_profiles"]
+            );
+        }
+        let (_, ticket) = call(&state, "GET", "/api/item?id=t", Value::Null).await;
+        assert_eq!(ticket["account_profiles"]["J-1"], json!(["Ticket"]));
+        let (_,guest)=call(&state,"GET","/api/metrics?start=2026-11-04&end=2026-11-04&dimension=Pull+requests&contributor=guest&item=unmapped",Value::Null).await;
+        assert_eq!(guest["pull_requests"]["matching"], 1);
+        assert_eq!(
+            guest["pull_requests"]["activity"]["guest"]["unmapped"],
+            true
+        );
+        assert_eq!(guest["detail"]["items"][0]["id"], "unmapped");
+        for name in ["Alex", "Team", "Ticket"] {
+            let (_,work)=call(&state,"POST","/api/query",json!({"developer":name,"collection":{"source":"GitHub","scope":"org/repo"},"group":"Developer"})).await;
+            assert_eq!(work["total"], 1);
+            assert_eq!(work["rows"][0]["children"][0]["id"], "t");
+            assert!(
+                work["rows"][0]["groups"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(name))
+            );
+            let (_, repo) = call(
+                &state,
+                "GET",
+                &format!("/api/delivery/repositories?repo=org/repo&developer={name}"),
+                Value::Null,
+            )
+            .await;
+            let (_, matrix) = call(
+                &state,
+                "GET",
+                &format!("/api/delivery/matrix?kind=all&developer={name}"),
+                Value::Null,
+            )
+            .await;
+            let repo = &repo["repositories"][0];
+            for (i, entry) in [&repo["upcoming"], &repo["releases"][0]].iter().enumerate() {
+                let detail = &entry["investigation"];
+                assert_eq!(detail["prs"], json!(["p"]));
+                assert_eq!(detail["tickets"], json!(["t"]));
+                for key in [
+                    "prs",
+                    "tickets",
+                    "status",
+                    "checks",
+                    "requirements",
+                    "gaps",
+                    "coverage",
+                    "sha",
+                ] {
+                    assert_eq!(detail[key], matrix["rows"][i][key], "{name}: {key}");
+                }
+            }
+        }
+        let (_, all) = call(
+            &state,
+            "GET",
+            "/api/metrics?start=2026-11-04&end=2026-11-04&dimension=Reviews",
+            Value::Null,
+        )
+        .await;
+        let pr = &all["pull_requests"];
+        assert_eq!(pr["total"]["prs"], 2);
+        assert_eq!(pr["developers"]["guest"]["prs"], 1);
+        assert_eq!(pr["reviews"]["rounds"], 1);
+        for name in ["Alex", "Team"] {
+            assert_eq!(pr["developers"][name]["prs"], 1);
+            assert_eq!(pr["activity"][name]["reviewed"], 1);
+            assert_eq!(pr["activity"][name]["rounds"], 1);
+        }
+        assert_eq!(all["dimensions"]["Developer"]["total"], 3);
+        let groups = all["dimensions"]["Developer"]["groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 4);
+        assert!(groups.iter().all(|g| g["current"] == 1));
+    }
+}
+
+#[tokio::test]
 async fn pr_metrics_preserve_intraday_states_source_events_and_missing_data() {
     let state = state();
     {
-        let mut runtime = state.runtime.lock().unwrap();
+        let mut runtime = state.runtime.write();
         runtime.config.repositories = vec!["org/repo".into()];
         runtime.config.users = serde_json::from_value(
             json!([{"name":"Alex","github":["alex"],"jira":[],"linear":[]}]),
@@ -430,7 +1129,12 @@ async fn pr_metrics_preserve_intraday_states_source_events_and_missing_data() {
             ("2026-11-01T05:00:00Z", false, "CLEAN", "Review"),
             ("2026-11-01T06:00:00Z", false, "CLEAN", "Done"),
         ] {
-            let mut item: Item = serde_json::from_value(json!({"id":"pr1","key":"PR1","title":"Fix login failure","url":"https://example.com","source":"GitHub","kind":"PullRequest","scope":"org/repo","stage":stage,"source_status":if stage == "Done" { "MERGED" } else { "OPEN" },"people":["alex"],"description":"","updated_at":at,"ci":null,"merge_status":merge,"raw":{"author":{"login":"alex"},"createdAt":"2026-10-31T21:00:00Z","closedAt":null,"mergedAt":null,"additions":25,"deletions":7,"isDraft":draft,"reviewRequests":[{"login":"alex"}]}})).unwrap();
+            let mut item: Item = serde_json::from_value(json!({
+                "id":"pr1","key":"PR1","title":"Fix login failure","url":"https://example.com","source":"GitHub","kind":"PullRequest","scope":"org/repo","stage":stage,
+                "source_status":if stage == "Done" { "MERGED" } else { "OPEN" },"people":["alex"],"description":"","updated_at":at,
+                "checks":{"sha":"head","merge_status":merge,"complete":true,"rows":[{"source":"CheckRun","status":"SUCCESS","name":"unit"}]},
+                "raw":{"headRefOid":"head","author":{"login":"alex"},"createdAt":"2026-10-31T21:00:00Z","closedAt":null,"mergedAt":null,"additions":25,"deletions":7,"isDraft":draft,"reviewRequests":[{"login":"alex"}]}
+            })).unwrap();
             if stage == "Done" {
                 item.raw["closedAt"] = json!(at);
                 item.raw["mergedAt"] = json!(at);
@@ -441,7 +1145,7 @@ async fn pr_metrics_preserve_intraday_states_source_events_and_missing_data() {
             unknown.people = vec![];
             let snapshot = Snapshot {
                 synced_at: at.into(),
-                items: vec![item, unknown],
+                items: vec![item, unknown].into(),
                 ..Default::default()
             };
             runtime
@@ -460,7 +1164,7 @@ async fn pr_metrics_preserve_intraday_states_source_events_and_missing_data() {
     let (status, result) = call(
         &state,
         "GET",
-        "/api/metrics?start=2026-11-01&end=2026-11-01",
+        "/api/metrics?start=2026-11-01&end=2026-11-01&dimension=Pull+requests",
         Value::Null,
     )
     .await;
@@ -540,19 +1244,23 @@ async fn metrics_range_uses_both_committed_brackets_only_for_durations() {
     ] {
         let state = state();
         {
-            let mut runtime = state.runtime.lock().unwrap();
+            let mut runtime = state.runtime.write();
             runtime.config.repositories = vec!["org/repo".into()];
             let original: Item = serde_json::from_value(json!({
                 "id":"pr", "key":"PR1", "title":"Historical draft", "url":"https://example.com",
                 "source":"GitHub", "kind":"PullRequest", "scope":"org/repo", "stage":"InProgress",
                 "source_status":"OPEN", "people":["alex"], "description":"Historical description", "updated_at":first_at,
-                "ci":null, "merge_status":"UNKNOWN", "raw":{"isDraft":true, "author":{"login":"alex"},
+                "raw":{"isDraft":true, "author":{"login":"alex"},
                     "createdAt":"2026-10-30T00:00:00Z", "closedAt":null, "mergedAt":null, "additions":2,"deletions":1}
             })).unwrap();
             let snapshot = Snapshot {
-                items: vec![original.clone()],
+                items: vec![original.clone()].into(),
                 errors: if failed {
-                    vec!["GitHub org/repo: unavailable".into()]
+                    vec![ScopeFailure {
+                        source: Source::GitHub,
+                        scope: "org/repo".into(),
+                        message: "unavailable".into(),
+                    }]
                 } else {
                     vec![]
                 },
@@ -577,14 +1285,15 @@ async fn metrics_range_uses_both_committed_brackets_only_for_durations() {
             let mut future_only = future.clone();
             future_only.id = "future-only".into();
             let snapshot = Snapshot {
-                items: vec![future, future_only],
+                items: vec![future, future_only].into(),
                 edges: vec![Edge {
                     condition: Some("@merged".into()),
                     from: "pr".into(),
                     to: "future-only".into(),
                     relation: Relation::DependsOn,
                     evidence: "post-range".into(),
-                }],
+                }]
+                .into(),
                 ..Default::default()
             };
             if let Some(at) = successor_at {
@@ -606,7 +1315,7 @@ async fn metrics_range_uses_both_committed_brackets_only_for_durations() {
         let (status, result) = call(
             &state,
             "GET",
-            "/api/metrics?start=2026-11-01&end=2026-11-01",
+            "/api/metrics?start=2026-11-01&end=2026-11-01&dimension=Pull%20requests&item=pr",
             Value::Null,
         )
         .await;
@@ -623,29 +1332,29 @@ async fn metrics_range_uses_both_committed_brackets_only_for_durations() {
             report["rows"][0]["observed_hours"],
             expected_hours.map_or_else(|| json!({}), |hours| json!({"Draft":hours}))
         );
-        assert_eq!(result["edges"], json!([]));
+        assert_eq!(result["detail"]["edges"], json!([]));
+        assert_eq!(
+            result["detail"]["items"][0]["description"],
+            "Historical description"
+        );
+        assert!(report["rows"][0]["item"].get("raw").is_none());
         if first_at.starts_with("2026-10-31") {
             assert_eq!(result["baseline"]["at"], first_at);
             assert_eq!(result["points"], json!([]));
             assert_eq!(result["items"], json!([]));
-            assert_eq!(result["metrics"], json!([]));
+            assert_eq!(result["matching"], 0);
             assert_eq!(result["observed_at"], Value::Null);
         } else {
             assert_eq!(result["points"].as_array().unwrap().len(), 1);
             assert_eq!(result["observed_at"], first_at);
             assert_eq!(result["items"].as_array().unwrap().len(), 1);
             assert_eq!(result["items"][0]["title"], "Historical draft");
-            assert!(result["metrics"].as_array().unwrap().iter().all(|metric| {
-                !metric["items"]
-                    .as_array()
-                    .unwrap()
-                    .contains(&json!("future-only"))
-            }));
+            assert!(!result.to_string().contains("future-only"));
         }
         let (_, filtered) = call(
             &state,
             "GET",
-            "/api/metrics?start=2026-11-01&end=2026-11-01&status=Done",
+            "/api/metrics?start=2026-11-01&end=2026-11-01&status=Done&dimension=Pull+requests",
             Value::Null,
         )
         .await;
@@ -658,7 +1367,7 @@ async fn metrics_range_uses_both_committed_brackets_only_for_durations() {
 async fn metrics_drilldowns_count_each_item_and_resolve_constraints() {
     let state = state();
     {
-        let mut runtime = state.runtime.lock().unwrap();
+        let mut runtime = state.runtime.write();
         runtime.config.repositories = vec!["org/repo".into()];
         runtime.snapshot.synced_at = "2026-11-04T12:00:00Z".into();
         runtime.config.users = serde_json::from_value(
@@ -666,11 +1375,11 @@ async fn metrics_drilldowns_count_each_item_and_resolve_constraints() {
         )
         .unwrap();
         for (id, stage, ci) in [
-            ("a", "Review", "Failed: tests"),
-            ("b", "Done", "4 checks passed"),
-            ("c", "InProgress", "Pending"),
+            ("a", "Review", "FAILURE"),
+            ("b", "Done", "SUCCESS"),
+            ("c", "InProgress", "PENDING"),
         ] {
-            runtime.snapshot.items.push(serde_json::from_value(json!({"id":id,"key":id,"title":id,"url":"https://example.com","source":"GitHub","kind":"PullRequest","scope":"org/repo","stage":stage,"source_status":if stage == "Done" { "MERGED" } else { "OPEN" },"people":["alex","alias"],"description":"","updated_at":"2026-11-04T00:00:00Z","ci":ci,"merge_status":null,"raw":{}})).unwrap());
+            runtime.snapshot.items.push(serde_json::from_value(json!({"id":id,"key":id,"title":id,"url":"https://example.com","source":"GitHub","kind":"PullRequest","scope":"org/repo","stage":stage,"source_status":if stage == "Done" { "MERGED" } else { "OPEN" },"people":["alex","alias"],"description":"","updated_at":"2026-11-04T00:00:00Z","checks":{"sha":id,"complete":true,"rows":[{"source":"CommitStatus","name":"tests","status":ci}]},"raw":{"headRefOid":id}})).unwrap());
         }
         runtime.snapshot.edges = serde_json::from_value(json!([
             {"from":"a","to":"b","relation":"DependsOn","condition":"@merged","evidence":""},
@@ -694,29 +1403,44 @@ async fn metrics_drilldowns_count_each_item_and_resolve_constraints() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let metrics = result["metrics"].as_array().unwrap();
-    let ids = |dimension: &str, label: &str| {
-        metrics
-            .iter()
-            .find(|m| m["dimension"] == dimension && m["label"] == label)
-            .unwrap()["items"]
-            .clone()
-    };
-    assert_eq!(ids("Summary", "All work"), json!(["a", "b", "c"]));
-    assert_eq!(ids("Developer", "Alex"), json!(["a", "b", "c"]));
-    assert_eq!(ids("Summary", "Blocked work"), json!(["c"]));
-    assert_eq!(ids("Summary", "Review backlog"), json!(["a"]));
-    assert_eq!(ids("CI", "Passing"), json!(["b"]));
+    assert_eq!(result["matching"], 3);
+    for (dimension, label, expected) in [
+        ("Summary", "All+work", vec!["a", "b", "c"]),
+        ("Developer", "Alex", vec!["a", "b", "c"]),
+        ("Summary", "Blocked+work", vec!["c"]),
+        ("Summary", "Review+backlog", vec!["a"]),
+        ("CI", "Passing", vec!["b"]),
+    ] {
+        let (_, page) = call(
+            &state,
+            "GET",
+            &format!(
+                "/api/metrics?start=2026-11-01&end=2026-11-06&dimension={dimension}&label={label}"
+            ),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(page["matching"], expected.len());
+        assert_eq!(
+            page["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
 }
 
 #[tokio::test]
 async fn metric_history_uses_daily_observations_and_applies_filters_to_every_point() {
     let state = state();
     let item = |id: &str, stage: &str, scope: &str| -> Item {
-        serde_json::from_value(json!({"id":id,"key":id,"title":id,"url":"https://example.com","source":"GitHub","kind":"PullRequest","scope":scope,"stage":stage,"source_status":stage,"people":["alex"],"description":"","updated_at":"2026-11-04T00:00:00Z","ci":null,"merge_status":null,"raw":{}})).unwrap()
+        serde_json::from_value(json!({"id":id,"key":id,"title":id,"url":"https://example.com","source":"GitHub","kind":"PullRequest","scope":scope,"stage":stage,"source_status":stage,"people":["alex"],"description":"","updated_at":"2026-11-04T00:00:00Z","raw":{}})).unwrap()
     };
     {
-        let mut runtime = state.runtime.lock().unwrap();
+        let mut runtime = state.runtime.write();
         runtime.config.repositories = vec!["org/repo".into()];
         runtime.config.users = serde_json::from_value(
             json!([{"name":"Alex","github":["alex"],"jira":[],"linear":[]}]),
@@ -750,7 +1474,7 @@ async fn metric_history_uses_daily_observations_and_applies_filters_to_every_poi
                         observed_at: at.parse().unwrap(),
                         snapshot: Snapshot {
                             synced_at: at.into(),
-                            items,
+                            items: items.into(),
                             ..Default::default()
                         },
                     },
@@ -760,7 +1484,7 @@ async fn metric_history_uses_daily_observations_and_applies_filters_to_every_poi
         }
         runtime.snapshot = Snapshot {
             synced_at: "2026-11-06T12:00:00Z".into(),
-            items: vec![item("c", "Review", "org/repo")],
+            items: vec![item("c", "Review", "org/repo")].into(),
             ..Default::default()
         };
     }
@@ -820,23 +1544,27 @@ async fn metric_history_uses_daily_observations_and_applies_filters_to_every_poi
 
 #[tokio::test]
 async fn metrics_ignore_partial_checkpoints_after_reopen_and_cache_only_refreshes() {
-    let path = std::env::temp_dir().join(format!(
-        "falcon-observations-{}-{}.sqlite",
-        std::process::id(),
-        chrono::Utc::now().timestamp_nanos_opt().unwrap()
-    ));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("observations.sqlite");
     let state = state();
-    let uri = "/api/metrics?start=2026-11-04&end=2026-11-04";
+    let uri = "/api/metrics?start=2026-11-04&end=2026-11-04&dimension=Pull+requests&item=pr1";
     {
-        let mut runtime = state.runtime.lock().unwrap();
+        let mut runtime = state.runtime.write();
         *runtime = Runtime::new(Store::open(&path).unwrap()).unwrap();
-        runtime.config.repositories = vec!["org/repo".into()];
-        runtime.store.save("config", &runtime.config).unwrap();
+        runtime
+            .apply_settings(SettingsDraft {
+                config: Config {
+                    repositories: vec!["org/repo".into()],
+                    ..Default::default()
+                },
+                preferences: Default::default(),
+            })
+            .unwrap();
         for at in ["2026-11-04T08:00:00Z", "2026-11-04T09:00:00Z"] {
-            let item = serde_json::from_value(json!({"id":"pr1","key":"PR1","title":"Original draft","url":"https://example.com","source":"GitHub","kind":"PullRequest","scope":"org/repo","stage":"InProgress","source_status":"OPEN","people":[],"description":"Original description","updated_at":at,"ci":null,"merge_status":"UNKNOWN","raw":{"isDraft":true}})).unwrap();
+            let item = serde_json::from_value(json!({"id":"pr1","key":"PR1","title":"Original draft","url":"https://example.com","source":"GitHub","kind":"PullRequest","scope":"org/repo","stage":"InProgress","source_status":"OPEN","people":[],"description":"Original description","updated_at":at,"checks":{"sha":"A","complete":true,"rows":[{"source":"CommitStatus","name":"external","status":"ERROR","url":"https://ci/A"}]},"raw":{"isDraft":true,"headRefOid":"A"}})).unwrap();
             let snapshot = Snapshot {
                 synced_at: at.into(),
-                items: vec![item],
+                items: vec![item].into(),
                 ..Default::default()
             };
             runtime
@@ -861,13 +1589,15 @@ async fn metrics_ignore_partial_checkpoints_after_reopen_and_cache_only_refreshe
         json!({"Draft":1.0})
     );
     {
-        let mut runtime = state.runtime.lock().unwrap();
+        let mut runtime = state.runtime.write();
         // A scope job publishes new work before the run updates synced_at.
         let item = &mut runtime.snapshot.items[0];
         item.stage = Stage::Review;
         item.title = "Now in review".into();
         item.description = "New cache-only description".into();
         item.raw["isDraft"] = json!(false);
+        item.raw["headRefOid"] = json!("B");
+        item.checks = None;
         let snapshot = runtime.snapshot.clone();
         runtime.jobs = vec![crate::sync::SyncJob {
             github: None,
@@ -892,7 +1622,7 @@ async fn metrics_ignore_partial_checkpoints_after_reopen_and_cache_only_refreshe
     let (_, during_run) = call(&state, "GET", uri, Value::Null).await;
     assert_eq!(during_run, committed);
     {
-        let mut runtime = state.runtime.lock().unwrap();
+        let mut runtime = state.runtime.write();
         // Close the SQLite connection, then reopen exactly the checkpointed state.
         *runtime = Runtime::new(Store::open(Path::new(":memory:")).unwrap()).unwrap();
         *runtime = Runtime::new(Store::open(&path).unwrap()).unwrap();
@@ -902,14 +1632,22 @@ async fn metrics_ignore_partial_checkpoints_after_reopen_and_cache_only_refreshe
     }
     let (_, after_restart) = call(&state, "GET", uri, Value::Null).await;
     assert_eq!(after_restart, committed);
+    let historical = &after_restart["detail"]["items"][0];
+    assert_eq!(historical["head"], "A");
+    assert_eq!(historical["ci"]["failures"], json!(["external"]));
+    assert_eq!(historical["checks"][0]["outcome"], "Failed");
+    assert_eq!(historical["checks"][0]["url"], "https://ci/A");
     let (_, current) = call(&state, "GET", "/api/item?id=pr1", Value::Null).await;
+    assert_eq!(current["head"], "B");
+    assert_eq!(current["checks"], json!([]));
+    assert_eq!(current["ci"]["outcome"], "Incomplete");
     assert_eq!(current["stage"], "Review");
     assert_eq!(current["description"], "New cache-only description");
     {
-        let mut runtime = state.runtime.lock().unwrap();
+        let mut runtime = state.runtime.write();
         // Item/background completion advances the cache clock, not history.
         runtime.snapshot.synced_at = "2026-11-04T10:00:00Z".into();
-        runtime.snapshot.items[0].merge_status = Some("CLEAN".into());
+        runtime.snapshot.items[0].raw["headRefOid"] = json!("new-head");
         let snapshot = runtime.snapshot.clone();
         let jobs = runtime.jobs.clone();
         runtime.store.checkpoint(&snapshot, &jobs).unwrap();
@@ -917,7 +1655,7 @@ async fn metrics_ignore_partial_checkpoints_after_reopen_and_cache_only_refreshe
     let (_, cache_only) = call(&state, "GET", uri, Value::Null).await;
     assert_eq!(cache_only, committed);
     {
-        let mut runtime = state.runtime.lock().unwrap();
+        let mut runtime = state.runtime.write();
         runtime.snapshot.synced_at = "2026-11-04T11:00:00Z".into();
         let observation = Observation {
             observed_at: "2026-11-04T11:00:00Z".parse().unwrap(),
@@ -952,18 +1690,16 @@ async fn metrics_ignore_partial_checkpoints_after_reopen_and_cache_only_refreshe
         completed["pull_requests"]["rows"][0]["observed_hours"],
         json!({"Draft":3.0})
     );
-    drop(state);
-    std::fs::remove_file(path).unwrap();
 }
 
 #[tokio::test]
 async fn metrics_without_committed_observations_do_not_use_the_cache() {
     let state = state();
     {
-        let mut runtime = state.runtime.lock().unwrap();
+        let mut runtime = state.runtime.write();
         runtime.config.repositories = vec!["org/repo".into()];
         runtime.snapshot.synced_at = "2026-11-04T12:00:00Z".into();
-        runtime.snapshot.items.push(serde_json::from_value(json!({"id":"pr1","key":"PR1","title":"Cached only","url":"https://example.com","source":"GitHub","kind":"PullRequest","scope":"org/repo","stage":"Review","source_status":"OPEN","people":[],"description":"","updated_at":"","ci":null,"merge_status":null,"raw":{}})).unwrap());
+        runtime.snapshot.items.push(serde_json::from_value(json!({"id":"pr1","key":"PR1","title":"Cached only","url":"https://example.com","source":"GitHub","kind":"PullRequest","scope":"org/repo","stage":"Review","source_status":"OPEN","people":[],"description":"","updated_at":"","raw":{}})).unwrap());
         let snapshot = runtime.snapshot.clone();
         let jobs = runtime.jobs.clone();
         runtime.store.checkpoint(&snapshot, &jobs).unwrap();
@@ -979,9 +1715,9 @@ async fn metrics_without_committed_observations_do_not_use_the_cache() {
     assert_eq!(report["observed_at"], Value::Null);
     assert_eq!(report["baseline"], Value::Null);
     assert_eq!(report["points"], json!([]));
-    assert_eq!(report["metrics"], json!([]));
+    assert_eq!(report["matching"], 0);
     assert_eq!(report["items"], json!([]));
-    assert_eq!(report["pull_requests"]["rows"], json!([]));
+    assert!(report.get("pull_requests").is_none());
 }
 
 async fn call(state: &AppState, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
@@ -1015,10 +1751,11 @@ async fn seeded_workspace_uses_real_apis_and_remains_offline_after_restart() {
     };
     let expected_items = scenario.items.len() + scenario.generated_per_source * 3;
     let mut store = Store::open(Path::new(":memory:")).unwrap();
-    store.save("demo_mode", &true).unwrap();
+    store
+        .initialize_demo(&scenario.config, &Preferences::default())
+        .unwrap();
     // Even a persisted background setting cannot enable network activity.
-    store.save("background_refresh", &true).unwrap();
-    store.save("config", &scenario.config).unwrap();
+    store.set_background_refresh(true).unwrap();
     for days in [20, 10, 1, 0] {
         let observed_at = options.at - chrono::Duration::days(days);
         let snapshot = scenario.snapshot(&options, observed_at).unwrap();
@@ -1037,7 +1774,7 @@ async fn seeded_workspace_uses_real_apis_and_remains_offline_after_restart() {
     assert!(!runtime.background_refresh);
     let (events, _) = tokio::sync::broadcast::channel(8);
     let state = AppState {
-        runtime: Arc::new(Mutex::new(runtime)),
+        runtime: Arc::new(falcon_application::runtime::Shared::new(runtime)),
         events,
         shutdown: tokio_util::sync::CancellationToken::new(),
     };
@@ -1045,18 +1782,8 @@ async fn seeded_workspace_uses_real_apis_and_remains_offline_after_restart() {
     let (status, response) = call(&state, "GET", "/api/state", Value::Null).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(response["settings"]["demo_mode"], true);
-    assert_eq!(
-        response["data"]["snapshot"]["items"]
-            .as_array()
-            .unwrap()
-            .len(),
-        expected_items
-    );
-    assert!(
-        response["data"]["snapshot"]["items"][0]
-            .get("description")
-            .is_none()
-    );
+    assert_eq!(response["data"]["snapshot"]["item_count"], expected_items);
+    assert!(response["data"]["snapshot"].get("items").is_none());
 
     let (status, query) = call(
         &state,
@@ -1109,7 +1836,7 @@ async fn seeded_workspace_uses_real_apis_and_remains_offline_after_restart() {
     let (status, metrics) = call(
         &state,
         "GET",
-        "/api/metrics?start=2026-10-18&end=2026-11-17",
+        "/api/metrics?start=2026-10-18&end=2026-11-17&dimension=Pull+requests",
         Value::Null,
     )
     .await;
@@ -1121,11 +1848,19 @@ async fn seeded_workspace_uses_real_apis_and_remains_offline_after_restart() {
             .unwrap()
             > 0
     );
-    let (status, delivery) = call(&state, "GET", "/api/delivery", Value::Null).await;
+    let (status, _) = call(&state, "GET", "/api/delivery/repositories", Value::Null).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, delivery) = call(
+        &state,
+        "GET",
+        "/api/delivery/repositories?repo=falcon-demo/web&kind=security",
+        Value::Null,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(delivery["repositories"].as_array().unwrap().len(), 3);
+    assert_eq!(delivery["repositories"].as_array().unwrap().len(), 1);
     assert_eq!(
-        delivery["repositories"][0]["releases"][0]["exposure"],
+        delivery["repositories"][0]["published"][1]["exposure"],
         json!(["Affected"])
     );
 
@@ -1181,7 +1916,33 @@ async fn seeded_workspace_uses_real_apis_and_remains_offline_after_restart() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(settings["settings"]["demo_mode"], true);
-    assert!(state.runtime.lock().unwrap().jobs.is_empty());
+    assert!(state.runtime.write().jobs.is_empty());
+}
+
+#[test]
+fn settings_response_is_pinned_before_an_interleaved_preference_write() {
+    // One blocking worker gives us a FIFO fence after the settings transaction.
+    // Suspend its HTTP future until the second PUT has already responded.
+    tokio::runtime::Builder::new_current_thread().max_blocking_threads(1).enable_all().build().unwrap().block_on(async {
+        let state=state();
+        let draft=SettingsDraft{config:Config{repositories:vec!["org/repo".into()],..Default::default()},preferences:Default::default()};
+        let first=call(&state,"PUT","/api/settings",json!({"epoch":1,"revision":0,"draft":draft}));
+        tokio::pin!(first);
+        tokio::select! { biased; _ = &mut first => panic!("settings completed synchronously"), _ = std::future::ready(()) => {} }
+        tokio::task::spawn_blocking(|| ()).await.unwrap();
+        assert_eq!(state.runtime.write().settings_revision,1);
+        let (status,second)=call(&state,"PUT","/api/preferences",json!({"favorite":"keep"})).await;
+        assert_eq!(status,StatusCode::OK);
+        assert_eq!(second["settings"]["revision"],2);
+        let (status,first)=first.await;
+        assert_eq!(status,StatusCode::OK);
+        assert_eq!(first["settings"]["revision"],1);
+        assert_eq!(first["settings"]["config"],json!(draft.config));
+        assert_eq!(first["settings"]["preferences"],json!(draft.preferences));
+        let (status,_)=call(&state,"PUT","/api/settings",json!({"epoch":1,"revision":first["settings"]["revision"],"draft":draft})).await;
+        assert_eq!(status,StatusCode::CONFLICT);
+        assert!(state.runtime.write().store.preferences().unwrap().favorites.contains("keep"));
+    });
 }
 
 #[tokio::test]
@@ -1217,16 +1978,7 @@ async fn settings_roundtrip_rejects_stale_drafts_and_preserves_store() {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(
-        state
-            .runtime
-            .lock()
-            .unwrap()
-            .store
-            .load::<Config>("config")
-            .unwrap(),
-        draft.config
-    );
+    assert_eq!(state.runtime.write().store.config().unwrap(), draft.config);
 }
 
 #[tokio::test]
@@ -1254,7 +2006,7 @@ async fn state_domains_have_independent_server_owned_revisions() {
     let (status, _) = call(&state, "POST", "/api/sync", json!({})).await;
     assert_eq!(status, StatusCode::ACCEPTED);
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while state.runtime.lock().unwrap().syncing {
+        while state.runtime.write().syncing {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     })
@@ -1297,11 +2049,11 @@ async fn api_query_and_preferences_share_core_state() {
         &state,
         "PUT",
         "/api/preferences",
-        json!({"filter":{"view":"Graph"},"save_view":"Daily"}),
+        json!({"filter":{"view":"Graph"},"save_view":{"name":"Daily","view":{"path":"/work","params":{},"filter":{"view":"Graph"}}}}),
     )
     .await;
     assert_eq!(
-        updated["settings"]["preferences"]["views"]["Daily"]["view"],
+        updated["settings"]["preferences"]["views"]["Daily"]["filter"]["view"],
         "Graph"
     );
     assert_eq!(
@@ -1313,7 +2065,7 @@ async fn api_query_and_preferences_share_core_state() {
         &state,
         "PUT",
         "/api/preferences",
-        json!({"filter":{"view":"List"},"save_view":"Daily"}),
+        json!({"filter":{"view":"List"},"save_view":{"name":"Daily","view":{"path":"/delivery","params":{}}}}),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
@@ -1322,6 +2074,23 @@ async fn api_query_and_preferences_share_core_state() {
     assert_eq!(unchanged["delivery"], initial["delivery"]);
     assert_eq!(unchanged["refresh"], initial["refresh"]);
     assert_eq!(unchanged["settings"], updated["settings"]);
+    let (status, _) = call(
+        &state,
+        "PUT",
+        "/api/preferences",
+        json!({"default_view":"Missing"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (_, startup) = call(
+        &state,
+        "PUT",
+        "/api/preferences",
+        json!({"default_view":"Daily"}),
+    )
+    .await;
+    assert_eq!(startup["settings"]["preferences"]["default_view"], "Daily");
+    assert_eq!(startup["settings"]["revision"], 2);
     let (_, validated) = call(
         &state,
         "POST",
@@ -1336,9 +2105,9 @@ async fn api_query_and_preferences_share_core_state() {
 async fn hierarchy_query_restricts_rows_without_losing_external_blocker_state() {
     let state = state();
     {
-        let mut runtime = state.runtime.lock().unwrap();
+        let mut runtime = state.runtime.write();
         for (id, stage) in [("selected", "Review"), ("outside", "Done")] {
-            runtime.snapshot.items.push(serde_json::from_value(json!({"id":id,"key":id,"title":id,"url":"https://example.com","source":"GitHub","kind":"PullRequest","scope":"org/repo","stage":stage,"source_status":stage,"people":[],"description":"","updated_at":"2026-11-04T00:00:00Z","ci":null,"merge_status":null,"raw":{}})).unwrap());
+            runtime.snapshot.items.push(serde_json::from_value(json!({"id":id,"key":id,"title":id,"url":"https://example.com","source":"GitHub","kind":"PullRequest","scope":"org/repo","stage":stage,"source_status":stage,"people":[],"description":"","updated_at":"2026-11-04T00:00:00Z","raw":{}})).unwrap());
         }
         runtime.snapshot.edges.push(Edge {
             condition: None,
@@ -1402,10 +2171,20 @@ async fn settings_can_change_during_sync_without_reviving_removed_scopes() {
         ..Default::default()
     };
     {
-        let mut runtime = state.runtime.lock().unwrap();
+        let mut runtime = state.runtime.write();
         runtime.syncing = true;
         runtime.config = original.clone();
+        runtime.snapshot.errors.push(ScopeFailure {
+            source: Source::GitHub,
+            scope: "org/old".into(),
+            message: "unavailable".into(),
+        });
     }
+    let (_, before) = call(&state, "GET", "/api/state", Value::Null).await;
+    assert_eq!(
+        before["data"]["snapshot"]["errors"],
+        json!([{"source":"GitHub","scope":"org/old","message":"unavailable"}])
+    );
     let (status, _) = call(
         &state,
         "PUT",
@@ -1414,12 +2193,23 @@ async fn settings_can_change_during_sync_without_reviving_removed_scopes() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+    assert!(state.runtime.read().workspace.snapshot.errors.is_empty());
+    assert!(
+        state
+            .runtime
+            .write()
+            .store
+            .load_snapshot()
+            .unwrap()
+            .errors
+            .is_empty()
+    );
     let scope = falcon_sources::Scope {
         source: Source::GitHub,
         scope: "org/old".into(),
     };
     assert!(
-        !falcon_sources::Connections::new(&state.runtime.lock().unwrap().config).accepts_work(
+        !falcon_sources::Connections::new(&state.runtime.write().config).accepts_work(
             &scope,
             falcon_sources::Connections::new(&original)
                 .get(&scope)
@@ -1434,7 +2224,7 @@ async fn settings_can_change_during_sync_without_reviving_removed_scopes() {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
-    state.runtime.lock().unwrap().syncing = false;
+    state.runtime.write().syncing = false;
     let (status, _) = call(
         &state,
         "POST",
@@ -1483,13 +2273,13 @@ async fn assert_branch_settings_fence_late_candidates(job_state: &str, restore_b
         ..Default::default()
     };
     let (job, before) = {
-        let mut runtime = state.runtime.lock().unwrap();
+        let mut runtime = state.runtime.write();
         runtime.config.repositories = vec![scope.scope.clone(), "org/unchanged".into()];
         runtime
             .config
             .release_branches
             .insert(scope.scope.clone(), "old".into());
-        runtime.snapshot.items.push(serde_json::from_value(json!({"id":"pr1","key":"org/repo#1","title":"Cached PR","url":"","source":"GitHub","kind":"PullRequest","scope":"org/repo","stage":"Review","source_status":"OPEN","people":[],"description":"","updated_at":"","ci":null,"merge_status":null,"raw":{}})).unwrap());
+        runtime.snapshot.items.push(serde_json::from_value(json!({"id":"pr1","key":"org/repo#1","title":"Cached PR","url":"","source":"GitHub","kind":"PullRequest","scope":"org/repo","stage":"Review","source_status":"OPEN","people":[],"description":"","updated_at":"","raw":{}})).unwrap());
         let mut repository = Repository {
             name: scope.scope.clone(),
             ..Default::default()
@@ -1525,7 +2315,7 @@ async fn assert_branch_settings_fence_late_candidates(job_state: &str, restore_b
         );
         let mut sibling = repository.clone();
         sibling.name = "org/unchanged".into();
-        runtime.snapshot.repositories = vec![repository, sibling];
+        runtime.snapshot.repositories = vec![repository, sibling].into();
         let identity = Connections::new(&runtime.config)
             .get(&scope)
             .unwrap()
@@ -1548,11 +2338,11 @@ async fn assert_branch_settings_fence_late_candidates(job_state: &str, restore_b
             scope: scope.clone(),
             item: None,
             since: None,
-            repository: Some(runtime.snapshot.repositories[0].clone()),
+            repository: Some(runtime.snapshot.repositories[0].clone().into()),
         };
         (job, serde_json::to_value(&runtime.snapshot).unwrap())
     };
-    let mut config = state.runtime.lock().unwrap().config.clone();
+    let mut config = state.runtime.write().config.clone();
     config
         .release_branches
         .insert(scope.scope.clone(), "new".into());
@@ -1564,15 +2354,28 @@ async fn assert_branch_settings_fence_late_candidates(job_state: &str, restore_b
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(saved["data"]["snapshot"]["items"][0]["title"], "Cached PR");
     assert_eq!(
-        saved["refresh"]["jobs"][0]["last_success"],
-        "2026-11-01T12:00:00Z"
+        state.runtime.read().workspace.snapshot.items[0].title,
+        "Cached PR"
     );
-    assert_eq!(saved["refresh"]["jobs"][0]["state"], job_state);
+    assert!(saved["refresh"].get("jobs").is_none());
+    assert_eq!(saved["refresh"]["job_count"], 1);
+    let (_, page) = call(
+        &state,
+        "GET",
+        "/api/sync/jobs?source=GitHub&details=true",
+        Value::Null,
+    )
+    .await;
+    let jobs = &page["jobs"];
+    assert_eq!(jobs[0]["last_success"], "2026-11-01T12:00:00Z");
+    assert_eq!(jobs[0]["state"], job_state);
+    assert!(jobs[0].get("identity").is_none());
+    let (_, other) = call(&state, "GET", "/api/sync/jobs?item_id=pr1", Value::Null).await;
+    assert_eq!(other["jobs"], json!([]));
     assert_eq!(saved["delivery"]["revision"], 1);
     {
-        let runtime = state.runtime.lock().unwrap();
+        let runtime = state.runtime.write();
         let persisted = runtime.store.load_snapshot().unwrap();
         let repo = serde_json::to_value(&persisted.repositories[0]).unwrap();
         for component in ["releases", "advisories", "deployments", "notes"] {
@@ -1584,20 +2387,25 @@ async fn assert_branch_settings_fence_late_candidates(job_state: &str, restore_b
             serde_json::to_value(&persisted.repositories[1]).unwrap(),
             before["repositories"][1]
         );
-        let persisted_jobs: Vec<crate::sync::SyncJob> = runtime.store.load("sync_jobs").unwrap();
+        let persisted_jobs: Vec<crate::sync::SyncJob> = runtime.store.load_jobs().unwrap();
         assert_eq!(persisted_jobs[0].identity, job.identity);
         assert!(persisted_jobs[0].delivery_revoked);
         assert_eq!(persisted_jobs[0].last_success, runtime.jobs[0].last_success);
     }
-    let (_, report) = call(&state, "GET", "/api/delivery", Value::Null).await;
+    let (_, report) = call(
+        &state,
+        "GET",
+        "/api/delivery/repositories?repo=org/repo",
+        Value::Null,
+    )
+    .await;
     assert_eq!(report["repositories"][0]["upcoming"], Value::Null);
-    assert_eq!(report["repositories"][0]["changes"], Value::Null);
     if restore_branch {
-        let mut config = state.runtime.lock().unwrap().config.clone();
+        let mut config = state.runtime.write().config.clone();
         config
             .release_branches
             .insert(scope.scope.clone(), "old".into());
-        let (status, restored) = call(
+        let (status, _) = call(
             &state,
             "PUT",
             "/api/settings",
@@ -1605,14 +2413,18 @@ async fn assert_branch_settings_fence_late_candidates(job_state: &str, restore_b
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(
-            restored["data"]["snapshot"]["repositories"][0]["upcoming"]["value"],
-            Value::Null
-        );
-        assert_eq!(restored["refresh"]["jobs"][0]["delivery_revoked"], true);
+        let (_, report) = call(
+            &state,
+            "GET",
+            "/api/delivery/repositories?repo=org/repo",
+            Value::Null,
+        )
+        .await;
+        assert_eq!(report["repositories"][0]["upcoming"], Value::Null);
+        assert!(state.runtime.write().jobs[0].delivery_revoked);
     }
     {
-        let mut runtime = state.runtime.lock().unwrap();
+        let mut runtime = state.runtime.write();
         let mut item = runtime.snapshot.items[0].clone();
         item.title = "Valid late PR".into();
         let result = ScopeResult {
@@ -1632,7 +2444,11 @@ async fn assert_branch_settings_fence_late_candidates(job_state: &str, restore_b
             }),
         };
         assert_eq!(
-            crate::sync::complete_job(&mut runtime, &job, Ok(result), "2026-11-02T12:00:00Z"),
+            falcon_application::sync::Batch::new(&mut runtime).complete(
+                &job,
+                Ok(result),
+                "2026-11-02T12:00:00Z"
+            ),
             "Partial"
         );
         assert_eq!(runtime.snapshot.items[0].title, "Valid late PR");
@@ -1680,8 +2496,7 @@ async fn assert_branch_settings_fence_late_candidates(job_state: &str, restore_b
             "new-branch",
         );
         assert_eq!(
-            crate::sync::complete_job(
-                &mut runtime,
+            falcon_application::sync::Batch::new(&mut runtime).complete(
                 &job,
                 Ok(ScopeResult {
                     github: None,
@@ -1743,11 +2558,11 @@ async fn assert_settings_discard_late_work(job_state: &str) {
             source,
             scope: scope_name.into(),
         };
-        let item: Item = serde_json::from_value(json!({"id":id,"key":"key","title":"Cached","url":"","source":source,"kind":"Ticket","scope":scope_name,"stage":"Review","source_status":"OPEN","people":[],"description":"","updated_at":"","ci":null,"merge_status":null,"raw":{}})).unwrap();
+        let item: Item = serde_json::from_value(json!({"id":id,"key":"key","title":"Cached","url":"","source":source,"kind":"Ticket","scope":scope_name,"stage":"Review","source_status":"OPEN","people":[],"description":"","updated_at":"","raw":{}})).unwrap();
         let identity = Connections::new(&original).get(&scope).unwrap().clone();
         let restore = original.clone();
         {
-            let mut runtime = state.runtime.lock().unwrap();
+            let mut runtime = state.runtime.write();
             runtime.config = original.clone();
             runtime.snapshot.items.push(item.clone());
             runtime.snapshot.repositories.push(Repository {
@@ -1783,7 +2598,7 @@ async fn assert_settings_discard_late_work(job_state: &str) {
         .await;
         assert_eq!(status, StatusCode::OK, "{change}");
         let job = {
-            let mut runtime = state.runtime.lock().unwrap();
+            let mut runtime = state.runtime.write();
             assert!(runtime.snapshot.items.is_empty(), "{change}");
             assert_eq!(runtime.jobs[0].state, "Superseded");
             assert!(runtime.jobs[0].last_success.is_none());
@@ -1802,7 +2617,11 @@ async fn assert_settings_discard_late_work(job_state: &str) {
                 repository: (source == Source::GitHub).then(RepositoryObservation::default),
             };
             assert_eq!(
-                crate::sync::complete_job(&mut runtime, &job, Ok(result), "late"),
+                falcon_application::sync::Batch::new(&mut runtime).complete(
+                    &job,
+                    Ok(result),
+                    "late"
+                ),
                 "Superseded"
             );
             assert!(runtime.snapshot.items.is_empty());
@@ -1823,10 +2642,9 @@ async fn assert_settings_discard_late_work(job_state: &str) {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        let mut runtime = state.runtime.lock().unwrap();
+        let mut runtime = state.runtime.write();
         assert_eq!(
-            crate::sync::complete_job(
-                &mut runtime,
+            falcon_application::sync::Batch::new(&mut runtime).complete(
                 &job,
                 Ok(ScopeResult {
                     github: None,
@@ -1847,10 +2665,10 @@ async fn assert_settings_discard_late_work(job_state: &str) {
 async fn large_workspace_uses_paged_summaries_and_lazy_details() {
     let state = state();
     {
-        let mut runtime = state.runtime.lock().unwrap();
+        let mut runtime = state.runtime.write();
         runtime.config.repositories = (0..200).map(|i| format!("org/repo-{i}")).collect();
         for i in 0..600 {
-            runtime.snapshot.items.push(serde_json::from_value(json!({"id":format!("pr-{i}"),"key":format!("PR{i}"),"title":"Work","url":"https://example.com","source":"GitHub","kind":"PullRequest","scope":format!("org/repo-{}", i % 200),"stage":"Review","source_status":"OPEN","people":[],"description":"large source body".repeat(500),"updated_at":"2026-11-01T00:00:00Z","ci":null,"merge_status":null,"raw":{"comments":[{"body":"large comment".repeat(500)}]}})).unwrap());
+            runtime.snapshot.items.push(serde_json::from_value(json!({"id":format!("pr-{i}"),"key":format!("PR{i}"),"title":"Work","url":"https://example.com","source":"GitHub","kind":"PullRequest","scope":format!("org/repo-{}", i % 200),"stage":"Review","source_status":"OPEN","people":[],"description":"large source body".repeat(500),"updated_at":"2026-11-01T00:00:00Z","raw":{"comments":[{"body":"large comment".repeat(500)}]}})).unwrap());
         }
     }
     let (_, result) = call(
@@ -1862,6 +2680,17 @@ async fn large_workspace_uses_paged_summaries_and_lazy_details() {
     .await;
     assert_eq!(result["total"], 600);
     assert_eq!(result["counts"]["active"], 600);
+    state.runtime.write().snapshot.items[599].stage = Stage::InProgress;
+    let (_, focused) = call(
+        &state,
+        "POST",
+        "/api/query",
+        json!({"focus":"progress", "limit":1}),
+    )
+    .await;
+    assert_eq!(focused["total"], 1);
+    assert_eq!(focused["counts"]["review"], 599);
+    assert_eq!(focused["rows"][0]["item"]["id"], "pr-599");
     assert_eq!(result["rows"].as_array().unwrap().len(), 25);
     assert!(result["rows"][0]["item"].get("raw").is_none());
     assert!(result.to_string().len() < 30_000);
@@ -1870,11 +2699,9 @@ async fn large_workspace_uses_paged_summaries_and_lazy_details() {
     assert_eq!(status, StatusCode::OK);
     assert!(detail["description"].as_str().unwrap().len() > 5_000);
     let (_, state_response) = call(&state, "GET", "/api/state", Value::Null).await;
-    assert!(
-        state_response["data"]["snapshot"]["items"][0]
-            .get("description")
-            .is_none()
-    );
+    assert_eq!(state_response["data"]["snapshot"]["item_count"], 600);
+    assert!(state_response["data"]["snapshot"].get("items").is_none());
+    assert!(state_response["data"]["snapshot"].get("edges").is_none());
     let (_, patch) = call(&state, "PUT", "/api/preferences", json!({"favorite":id})).await;
     assert!(patch.get("data").is_none());
 }
@@ -1882,10 +2709,10 @@ async fn large_workspace_uses_paged_summaries_and_lazy_details() {
 #[test]
 fn incremental_scope_merge_preserves_other_scopes_and_unchanged_records() {
     let item = |id: &str, scope: &str| -> Item {
-        serde_json::from_value(json!({"id":id,"key":id,"title":"Original","url":"https://example.com","source":"Jira","kind":"Ticket","scope":scope,"stage":"Review","source_status":"OPEN","people":[],"description":"","updated_at":"","ci":null,"merge_status":null,"raw":{}})).unwrap()
+        serde_json::from_value(json!({"id":id,"key":id,"title":"Original","url":"https://example.com","source":"Jira","kind":"Ticket","scope":scope,"stage":"Review","source_status":"OPEN","people":[],"description":"","updated_at":"","raw":{}})).unwrap()
     };
     let mut snapshot = Snapshot {
-        items: vec![item("one", "A"), item("two", "A"), item("other", "B")],
+        items: vec![item("one", "A"), item("two", "A"), item("other", "B")].into(),
         ..Default::default()
     };
     let scope = falcon_sources::Scope {
@@ -1894,7 +2721,8 @@ fn incremental_scope_merge_preserves_other_scopes_and_unchanged_records() {
     };
     let mut changed = item("one", "A");
     changed.title = "Updated".into();
-    crate::sync::merge(
+    let mut catalog = falcon_application::sync::Catalog::default();
+    catalog.merge(
         &mut snapshot,
         &scope,
         falcon_sources::ScopeResult {
@@ -1909,7 +2737,22 @@ fn incremental_scope_merge_preserves_other_scopes_and_unchanged_records() {
         snapshot.items.iter().find(|i| i.id == "one").unwrap().title,
         "Updated"
     );
-    crate::sync::merge(
+    let other = falcon_sources::Scope {
+        scope: "B".into(),
+        ..scope.clone()
+    };
+    catalog.merge(
+        &mut snapshot,
+        &other,
+        falcon_sources::ScopeResult {
+            github: None,
+            items: vec![item("two", "B")],
+            repository: None,
+            incremental: true,
+        },
+    );
+    assert_eq!(catalog.positions(&snapshot.items, &scope), [0]);
+    catalog.merge(
         &mut snapshot,
         &scope,
         falcon_sources::ScopeResult {
@@ -1919,8 +2762,9 @@ fn incremental_scope_merge_preserves_other_scopes_and_unchanged_records() {
             incremental: false,
         },
     );
-    assert_eq!(snapshot.items.len(), 1);
-    assert_eq!(snapshot.items[0].id, "other");
+    assert_eq!(snapshot.items.len(), 2);
+    assert_eq!(catalog.position(&snapshot.items, "other"), Some(1));
+    assert_eq!(catalog.positions(&snapshot.items, &other), [0, 1]);
 }
 
 #[tokio::test]
@@ -1928,14 +2772,14 @@ async fn item_refresh_failure_retains_cache_and_scope_cursor() {
     let state = state();
     let id = "jira:https://example.com:ENG-1";
     {
-        let mut runtime = state.runtime.lock().unwrap();
+        let mut runtime = state.runtime.write();
         runtime.config.jira = Some(JiraConfig {
             base_url: "https://example.com".into(),
             projects: vec!["ENG".into()],
             email_env: "FALCON_TEST_MISSING_ITEM_EMAIL".into(),
             token_env: "FALCON_TEST_MISSING_ITEM_TOKEN".into(),
         });
-        runtime.snapshot.items.push(serde_json::from_value(json!({"id":id,"key":"ENG-1","title":"Cached","url":"https://example.com","source":"Jira","kind":"Ticket","scope":"ENG","stage":"Review","source_status":"OPEN","people":[],"description":"Retained","updated_at":"","ci":null,"merge_status":null,"raw":{}})).unwrap());
+        runtime.snapshot.items.push(serde_json::from_value(json!({"id":id,"key":"ENG-1","title":"Cached","url":"https://example.com","source":"Jira","kind":"Ticket","scope":"ENG","stage":"Review","source_status":"OPEN","people":[],"description":"Retained","updated_at":"","raw":{}})).unwrap());
         let identity = falcon_sources::Connections::new(&runtime.config)
             .get(&falcon_sources::Scope {
                 source: Source::Jira,
@@ -1968,14 +2812,18 @@ async fn item_refresh_failure_retains_cache_and_scope_cursor() {
     let (status, _) = call(&state, "POST", "/api/sync", json!({"item_id":id})).await;
     assert_eq!(status, StatusCode::ACCEPTED);
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while state.runtime.lock().unwrap().syncing {
+        while state.runtime.write().syncing {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     })
     .await
     .unwrap();
-    let runtime = state.runtime.lock().unwrap();
+    let runtime = state.runtime.write();
     assert_eq!(runtime.snapshot.items[0].description, "Retained");
+    assert!(
+        runtime.snapshot.errors.is_empty(),
+        "the scope is still fresh"
+    );
     assert_eq!(
         runtime.jobs[0].last_success.as_deref(),
         Some("2026-01-01T00:00:00Z")
@@ -1992,7 +2840,7 @@ async fn item_refresh_failure_retains_cache_and_scope_cursor() {
             .unwrap()
             .contains("FALCON_TEST_MISSING_ITEM_EMAIL")
     );
-    let saved: Vec<crate::sync::SyncJob> = runtime.store.load("sync_jobs").unwrap();
+    let saved: Vec<crate::sync::SyncJob> = runtime.store.load_jobs().unwrap();
     assert_eq!(saved.len(), 2);
     let today = chrono::Utc::now().date_naive().to_string();
     let range = falcon_core::metrics::Filters {
@@ -2013,11 +2861,8 @@ async fn background_refresh_setting_is_persisted_without_changing_drafts() {
         assert_eq!(status, StatusCode::NO_CONTENT);
         let (_, response) = call(&state, "GET", "/api/state", Value::Null).await;
         assert_eq!(response["refresh"]["background_refresh"], enabled);
-        let runtime = state.runtime.lock().unwrap();
-        assert_eq!(
-            runtime.store.load::<bool>("background_refresh").unwrap(),
-            enabled
-        );
+        let runtime = state.runtime.write();
+        assert_eq!(runtime.store.background_refresh().unwrap(), enabled);
         assert_eq!(runtime.settings_revision, 0);
     }
 }

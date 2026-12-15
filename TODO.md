@@ -1,1 +1,1 @@
-- Support github, jira, linear release planning
+- Implement [read-only release planning across GitHub, Jira and Linear](PRODUCT.md#release-planning-scope) after the mapping decisions are settled.

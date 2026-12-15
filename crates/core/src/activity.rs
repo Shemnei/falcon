@@ -29,6 +29,7 @@ impl Distribution {
 }
 #[derive(Default, Serialize)]
 pub struct Person {
+    pub unmapped: bool,
     pub rounds: usize,
     pub reviewed: usize,
     pub timed: usize,
@@ -51,6 +52,7 @@ pub struct Evidence {
 }
 #[derive(Default, Serialize)]
 pub struct Timing {
+    #[serde(skip)]
     pub rows: Vec<Evidence>,
     pub distribution: Distribution,
 }
@@ -72,7 +74,9 @@ pub struct Pending {
 }
 #[derive(Default, Serialize)]
 pub struct Reviews {
-    pub items: Vec<Item>,
+    #[serde(skip)]
+    pub items: Vec<std::sync::Arc<Item>>,
+    #[serde(skip)]
     pub diffs: Vec<Diff>,
     pub changed_lines: Option<u64>,
     pub known_diffs: usize,
@@ -80,6 +84,7 @@ pub struct Reviews {
     pub weighted: Option<f64>,
     pub timed: usize,
     pub rounds: usize,
+    #[serde(skip)]
     pub pending: Vec<Pending>,
     pub queue_age: Distribution,
     #[serde(skip)]
@@ -91,9 +96,8 @@ impl Reviews {
     pub(crate) fn record(
         &mut self,
         row: &Row,
-        rounds: &[Round],
+        rounds: &[(Round, Vec<String>)],
         people: &mut BTreeMap<String, Person>,
-        identity: impl Fn(&str) -> String,
     ) {
         if rounds.is_empty() {
             return;
@@ -105,13 +109,16 @@ impl Reviews {
             self.known_diffs += 1;
         }
         let mut reviewers = BTreeSet::new();
-        for r in rounds {
-            let name = identity(&r.reviewer);
-            let p = people.entry(name.clone()).or_default();
-            if reviewers.insert(name) {
-                p.reviewed += 1;
+        let mut credited = BTreeSet::new();
+        for (r, names) in rounds {
+            reviewers.insert(r.reviewer.to_ascii_lowercase());
+            for name in names {
+                let p = people.entry(name.clone()).or_default();
+                if credited.insert(name) {
+                    p.reviewed += 1;
+                }
+                p.rounds += 1;
             }
-            p.rounds += 1;
             self.rounds += 1;
             for (measure, eligible, start) in [
                 ("Review duration", true, r.started),
@@ -130,10 +137,13 @@ impl Reviews {
                     self.seconds += s;
                     self.lines += n;
                     self.timed += 1;
-                    p.seconds += s;
-                    p.lines += n;
-                    p.timed += 1;
-                    p.seconds_per_line = Some(p.seconds / p.lines as f64);
+                    for name in names {
+                        let p = people.get_mut(name).expect("credited reviewer");
+                        p.seconds += s;
+                        p.lines += n;
+                        p.timed += 1;
+                        p.seconds_per_line = Some(p.seconds / p.lines as f64);
+                    }
                 }
                 self.timing.entry(measure).or_default().rows.push(Evidence {
                     id: row.item.id.clone(),
@@ -157,8 +167,14 @@ impl Reviews {
             reviewers: reviewers.len(),
         });
     }
-    pub(crate) fn pending(&mut self, item: &Item, logins: &[String], at: DateTime<Utc>) {
-        if !self.items.iter().any(|i| i.id == item.id) {
+    pub(crate) fn pending(
+        &mut self,
+        item: &std::sync::Arc<Item>,
+        logins: &[String],
+        at: DateTime<Utc>,
+    ) {
+        // The only possible duplicate is this PR's just-recorded submission.
+        if self.items.last().is_none_or(|i| i.id != item.id) {
             self.items.push(item.clone());
         }
         self.pending.push(Pending {

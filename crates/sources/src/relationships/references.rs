@@ -1,31 +1,38 @@
 use std::{collections::BTreeMap, ops::Range};
 
-use falcon_core::model::Item;
+use falcon_core::model::{Item, Source};
+pub(super) struct Target {
+    pub id: String,
+    pub source: Source,
+}
 
 /// One alias boundary for declarations, URL tokens, and bounded textual keys.
-pub(super) struct ReferenceIndex<'a> {
-    aliases: BTreeMap<&'a str, Vec<&'a Item>>,
-    keys: Vec<&'a str>,
+pub(super) struct ReferenceIndex {
+    aliases: BTreeMap<String, Vec<Target>>,
+    keys: Vec<String>,
     matcher: aho_corasick::AhoCorasick,
     scheme: regex::Regex,
 }
 
-impl<'a> ReferenceIndex<'a> {
-    pub(super) fn new(items: &'a [Item]) -> Self {
-        let mut aliases: BTreeMap<&str, Vec<&Item>> = BTreeMap::new();
+impl ReferenceIndex {
+    pub(super) fn new<'a>(items: impl IntoIterator<Item = &'a Item>) -> Self {
+        let mut aliases: BTreeMap<String, Vec<Target>> = BTreeMap::new();
         let mut keys = std::collections::BTreeSet::new();
         for item in items {
             for alias in [&item.id, &item.key, &item.url] {
                 if !alias.is_empty() {
-                    let matches = aliases.entry(canonical_alias(alias)).or_default();
+                    let matches = aliases.entry(canonical_alias(alias).into()).or_default();
                     if !matches.iter().any(|other| other.id == item.id) {
-                        matches.push(item);
+                        matches.push(Target {
+                            id: item.id.clone(),
+                            source: item.source,
+                        });
                     }
                 }
             }
             // URL-shaped keys must obey the same exact-token rule as URLs.
             if !item.key.is_empty() && !is_url(&item.key) {
-                keys.insert(item.key.as_str());
+                keys.insert(item.key.clone());
             }
         }
         let keys: Vec<_> = keys.into_iter().collect();
@@ -38,14 +45,14 @@ impl<'a> ReferenceIndex<'a> {
         }
     }
 
-    pub(super) fn resolve(&self, alias: &str) -> &[&'a Item] {
+    pub(super) fn resolve(&self, alias: &str) -> &[Target] {
         self.aliases
             .get(canonical_alias(alias))
             .map(Vec::as_slice)
             .unwrap_or_default()
     }
 
-    pub(super) fn mentions(&self, body: &str) -> Vec<&'a Item> {
+    pub(super) fn mentions(&self, body: &str) -> Vec<&Target> {
         let mut matches = Vec::new();
         let mut cursor = 0;
         for scheme in self.scheme.find_iter(body) {
@@ -73,7 +80,7 @@ impl<'a> ReferenceIndex<'a> {
         matches
     }
 
-    fn match_keys(&self, body: &str, range: Range<usize>, matches: &mut Vec<&'a Item>) {
+    fn match_keys<'a>(&'a self, body: &str, range: Range<usize>, matches: &mut Vec<&'a Target>) {
         for found in self.matcher.find_overlapping_iter(&body[range.clone()]) {
             let start = range.start + found.start();
             let end = range.start + found.end();
@@ -83,7 +90,7 @@ impl<'a> ReferenceIndex<'a> {
             {
                 continue;
             }
-            matches.extend(self.resolve(self.keys[found.pattern().as_usize()]));
+            matches.extend(self.resolve(&self.keys[found.pattern().as_usize()]));
         }
     }
 }

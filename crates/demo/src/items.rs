@@ -88,7 +88,7 @@ pub fn build(
         "{}\n\n---\nSynthetic offline test data · {} · {group}",
         spec.description, scenario.name
     );
-    let (id, url, status, raw, ci, merge_status, people) = match spec.source {
+    let (id, url, status, raw, checks, people) = match spec.source {
         Source::GitHub => {
             let status = if stage == Stage::Done {
                 if spec.closed_unmerged {
@@ -122,26 +122,33 @@ pub fn build(
                 "closedAt": if stage == Stage::Done { Some(finish.to_rfc3339()) } else { None },
                 "mergedAt": if status == "MERGED" { Some(finish.to_rfc3339()) } else { None },
                 "additions": 20 + hash % 800, "deletions": 3 + hash % 120, "changedFiles": 1 + hash % 15,
-                "mergeStateStatus": merge, "headRefOid": format!("{hash:040x}"), "comments": comments,
-                "statusCheckRollup": [
-                    {"name":"unit tests", "conclusion":"SUCCESS", "detailsUrl":format!("{url}/checks")},
-                    {"name":"integration tests", "conclusion":if failed {"FAILURE"} else {"SUCCESS"}, "detailsUrl":format!("{url}/checks")}
-                ]
+                "headRefOid": format!("{hash:040x}"), "comments": comments
             });
+            let checks = Checks {
+                sha: format!("{hash:040x}"),
+                merge_status: Some(merge.into()),
+                complete: true,
+                rows: vec![
+                    Check {
+                        source: CheckSource::CheckRun,
+                        name: "unit tests".into(),
+                        status: "SUCCESS".into(),
+                        url: Some(format!("{url}/checks")),
+                    },
+                    Check {
+                        source: CheckSource::CommitStatus,
+                        name: "integration tests".into(),
+                        status: if failed { "FAILURE" } else { "SUCCESS" }.into(),
+                        url: Some(format!("{url}/checks")),
+                    },
+                ],
+            };
             (
                 format!("github:{key}"),
                 url,
                 status.to_owned(),
                 raw,
-                Some(
-                    if failed {
-                        "Failed: integration tests"
-                    } else {
-                        "2 checks passed"
-                    }
-                    .into(),
-                ),
-                Some(merge.into()),
+                Some(checks),
                 vec![person, identity(peer)],
             )
         }
@@ -169,7 +176,6 @@ pub fn build(
                 status,
                 raw,
                 None,
-                None,
                 vec![person],
             )
         }
@@ -189,7 +195,6 @@ pub fn build(
                 url,
                 status,
                 raw,
-                None,
                 None,
                 vec![person],
             )
@@ -212,8 +217,7 @@ pub fn build(
         people,
         description,
         updated_at: updated.to_rfc3339(),
-        ci,
-        merge_status,
+        checks,
         raw,
     })
 }

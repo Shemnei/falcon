@@ -33,7 +33,7 @@ pub struct ScopeIdentity {
 
 /// Canonical identities for one configuration. Absence represents scope membership,
 /// independently of either connection or delivery configuration equality.
-pub struct Connections(Vec<(Scope, ScopeIdentity)>);
+pub struct Connections(std::collections::HashMap<Scope, ScopeIdentity>);
 
 impl Connections {
     pub fn new(config: &Config) -> Self {
@@ -71,10 +71,7 @@ impl Connections {
     }
 
     pub fn get(&self, scope: &Scope) -> Option<&ScopeIdentity> {
-        self.0
-            .iter()
-            .find(|(s, _)| s == scope)
-            .map(|(_, identity)| identity)
+        self.0.get(scope)
     }
 
     pub fn accepts_work(&self, scope: &Scope, identity: &ScopeIdentity) -> bool {

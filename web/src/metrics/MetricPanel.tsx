@@ -32,7 +32,7 @@ export function PeriodChange({
       {delta === 0
         ? "Unchanged"
         : `${sign}${format(Math.abs(delta))}${percent === null ? " (from zero)" : ` (${sign}${number(Math.abs(percent))}%)`}`}{" "}
-      vs prior period
+      <span className="period-caption">vs prior period</span>
     </small>
   );
 }
@@ -45,6 +45,8 @@ export default function MetricPanel({
   lowerBetter,
   format,
   selected,
+  sparkline,
+  color,
   onClick,
 }: {
   label: string;
@@ -55,6 +57,8 @@ export default function MetricPanel({
   lowerBetter?: boolean;
   format?: (n: number) => string;
   selected?: boolean;
+  sparkline?: ReactNode;
+  color?: string;
   onClick?: () => void;
 }) {
   const Tag = onClick ? "button" : "div";
@@ -65,10 +69,11 @@ export default function MetricPanel({
       aria-pressed={onClick ? selected : undefined}
     >
       <span className="metric-top">
-        <Icon size={15} aria-hidden="true" />
+        <Icon size={15} color={color} aria-hidden="true" />
         {label}
       </span>
-      <strong>{value}</strong>
+      <strong>{typeof value === "number" ? number(value) : value}</strong>
+      {sparkline}
       {note && <small>{note}</small>}
       {trend !== undefined && (
         <PeriodChange trend={trend} lowerBetter={lowerBetter} format={format} />

@@ -71,7 +71,7 @@ fn request(events: &[(At, &Value)], login: &str, until: At) -> Option<At> {
 fn submitted(raw: &Value) -> Vec<(At, &Value)> {
     let mut reviews = raw
         .get("reviewEvents")
-        .unwrap_or(&raw["reviews"])
+        .unwrap_or_else(|| &raw["reviews"])
         .as_array()
         .into_iter()
         .flatten()
@@ -84,6 +84,13 @@ fn submitted(raw: &Value) -> Vec<(At, &Value)> {
 
 pub fn rounds(item: &Item, range: &DateRange) -> Vec<Round> {
     let raw = &item.raw;
+    let reviews = submitted(raw);
+    if !reviews
+        .iter()
+        .any(|(t, _)| *t >= range.start && *t < range.end)
+    {
+        return vec![];
+    }
     let Some(author) = login(raw) else {
         return vec![];
     };
@@ -93,7 +100,7 @@ pub fn rounds(item: &Item, range: &DateRange) -> Vec<Round> {
     let mut first = true;
     let mut approval = true;
     let mut result = vec![];
-    for (end, r) in submitted(raw) {
+    for (end, r) in reviews {
         let Some(who) = login(r) else { continue };
         if author.eq_ignore_ascii_case(who) {
             continue;

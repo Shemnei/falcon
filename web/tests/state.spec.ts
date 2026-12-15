@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { loadedState, stateReducer, type WorkspaceState } from "../src/state";
 import type { StateUpdate } from "../src/types";
-import { workspace } from "./fixtures";
+import { bootstrap, workspace } from "./fixtures";
 
 function permutations<T>(values: T[]): T[][] {
   return values.length
@@ -15,9 +15,9 @@ function permutations<T>(values: T[]): T[][] {
 }
 
 test("a restarted server supersedes all old-domain revisions and delayed responses", () => {
-  const old = workspace();
+  const old = bootstrap(workspace());
   for (const domain of Object.values(old)) domain.revision = 100;
-  const restarted = workspace();
+  const restarted = bootstrap(workspace());
   for (const domain of Object.values(restarted)) {
     domain.epoch = 2;
     domain.revision = 0;
@@ -44,13 +44,13 @@ test("a restarted server supersedes all old-domain revisions and delayed respons
 });
 
 test("domain reconciliation is order-independent, including boot, duplicate and stale updates", () => {
-  const initial = workspace();
+  const initial = bootstrap(workspace());
   const fresh = structuredClone(initial);
   fresh.settings.revision = 2;
   fresh.settings.preferences.favorites = ["favorite"];
   fresh.settings.preferences.filter.developer = "Alex Morgan";
   fresh.data.revision = 3;
-  fresh.data.snapshot.items = [];
+  fresh.data.snapshot.item_count = 0;
   fresh.delivery.revision = 4;
   fresh.refresh = { ...fresh.refresh, revision: 5, status: "Complete" };
   const updates: StateUpdate[] = [
@@ -73,7 +73,7 @@ test("domain reconciliation is order-independent, including boot, duplicate and 
 });
 
 test("local filters survive remote updates, while accepted settings apply uses the canonical filter", () => {
-  const initial = workspace();
+  const initial = bootstrap(workspace());
   let state = stateReducer(
     { domains: {}, filter: null },
     { type: "receive", update: initial },
@@ -101,7 +101,7 @@ test("local filters survive remote updates, while accepted settings apply uses t
 });
 
 test("boot initializes the latest known preferences, not the first partial settings event", () => {
-  const initial = workspace();
+  const initial = bootstrap(workspace());
   let state = stateReducer(
     { domains: {}, filter: null },
     {

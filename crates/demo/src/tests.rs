@@ -60,12 +60,9 @@ fn mixed_services_have_real_relationships_roles_and_delivery_dependencies() {
         query::roles(pr, &scenario.config, Some("Sam Rivera")),
         ["Review requested", "Reviewer"]
     );
-    assert!(
-        item("falcon-demo/auth#31")
-            .ci
-            .as_ref()
-            .unwrap()
-            .contains("Failed")
+    assert_eq!(
+        item("falcon-demo/auth#31").ci(),
+        Some(falcon_core::model::Ci::Failed)
     );
     assert!(item("falcon-demo/web#51").raw["isDraft"].as_bool().unwrap());
     let web = &snapshot.repositories[0];
@@ -125,9 +122,9 @@ fn seeding_persists_real_history_and_refuses_existing_directories() {
     let seeded = seed(&options).unwrap();
     assert_eq!(seeded.observations, 361);
     let store = Store::open(&seeded.directory.join("falcon.sqlite")).unwrap();
-    assert!(store.load::<bool>("demo_mode").unwrap());
-    assert!(!store.load::<bool>("background_refresh").unwrap());
-    let config: Config = store.load("config").unwrap();
+    assert!(store.demo_mode().unwrap());
+    assert!(!store.background_refresh().unwrap());
+    let config = store.config().unwrap();
     let snapshot = store.load_snapshot().unwrap();
     assert_eq!(snapshot.items.len(), seeded.items);
     let range = DateRange {

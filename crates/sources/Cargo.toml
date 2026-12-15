@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 falcon-core = { path = "../core" }
+falcon-storage = { path = "../storage" }
 anyhow.workspace = true
 serde_json.workspace = true
 serde.workspace = true

@@ -1,6 +1,10 @@
 import { ObjectLink, repoHref, developerHref } from "../objectLinks";
-import { useState } from "react";
-import Table from "../Table";
+import { useLayoutEffect, useRef } from "react";
+import ViewTabs from "../components/collection/ViewTabs";
+import { currentParams, inspectionPatch, patchRoute } from "../navigation";
+import DurationBars from "./DurationBars";
+import { historicalTarget } from "../components/collection/Record";
+import ReportTable from "../components/collection/ReportTable";
 import { elapsed, type PrReport, type Trends } from "./report";
 import MetricPanel from "./MetricPanel";
 import {
@@ -12,31 +16,80 @@ import {
 } from "lucide-react";
 
 const hours = (value: number | undefined) =>
-  value === undefined ? "—" : `${value.toFixed(1)}h`;
+  value === undefined
+    ? "—"
+    : `${value.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })}h`;
+const states = ["Draft", "In review", "Ready to merge"];
+const groupings = ["Pull request", "Developer", "Repository"];
 export default function PullRequests({
   report,
   open,
   trends,
+  definitions,
 }: {
   report: PrReport;
+  definitions: Record<string, string>;
   trends: Trends;
   open: (id: string) => void;
 }) {
-  const [group, setGroup] = useState("Pull request");
-  const [linesOnly, setLinesOnly] = useState(false);
+  const params = currentParams();
+  const group =
+    groupings.find((g) => g === params.get("prGroup")) ?? groupings[0];
+  const measure = group === "Pull request" ? params.get("prMeasure") || "" : "";
+  const evidence = useRef<HTMLElement>(null);
+  const setGroup = (prGroup: string, prMeasure = "") =>
+    patchRoute(inspectionPatch("", { prGroup, prMeasure, "pulls.page": "" }));
+  const reveal = () => {
+    evidence.current?.focus({ preventScroll: true });
+    evidence.current?.scrollIntoView({ block: "start" });
+  };
+  useLayoutEffect(() => {
+    if (measure && !currentParams().has("item")) reveal();
+  }, [measure]);
+  const select = (name: string) => {
+    if (name === measure) reveal();
+    setGroup("Pull request", name);
+  };
+  const observed = report.total.observed_hours;
+  const band = report.merge_time_by_size[measure];
+  const maxHours = Math.max(1, ...Object.values(observed));
+  const records =
+    group === "Pull request"
+      ? report.rows!.map((r) => ({
+          name: r.item.key,
+          item: r.item,
+          description: r.author || "Unknown author",
+          opened: r.opened === null ? null : Number(r.opened),
+          closed: r.closed === null ? null : Number(r.closed),
+          merged: r.merged === null ? null : Number(r.merged),
+          duration: r.merge_seconds,
+          added: r.additions,
+          removed: r.deletions,
+          time: r.observed_hours,
+        }))
+      : Object.entries(
+          group === "Developer" ? report.developers : report.repositories,
+        ).map(([name, r]) => ({
+          name,
+          item: null,
+          description: ` · ${r.prs} PRs`,
+          opened: r.opened_coverage ? r.opened : null,
+          closed: r.closed_coverage ? r.closed : null,
+          merged: r.merged_coverage ? r.merged : null,
+          duration: null,
+          added: r.lines_coverage ? r.additions : null,
+          removed: r.lines_coverage ? r.deletions : null,
+          time: r.observed_hours,
+        }));
+  type Row = (typeof records)[number];
   return (
     <>
-      <p className="coverage">
-        Opened/closed/merged use source timestamps within the date range, across
-        retained PRs (GitHub’s latest-200 fetch window). Lines are the latest
-        observed diff, not committed productivity. Durations estimate time
-        between refreshes, clipped to the range; missing observations and
-        transitions between refreshes limit accuracy. “—” means unavailable.
-        Developer totals attribute work to the PR author.
-      </p>
-      <div className="metric-grid">
+      <div className="metric-grid measure-grid">
         <MetricPanel
           icon={Timer}
+          color="var(--violet)"
+          selected={measure === "Time to merge"}
+          onClick={() => select("Time to merge")}
           label="Time to merge"
           value={elapsed(report.merge_time.median)}
           note={`Median · P90 ${elapsed(report.merge_time.p90)} · ${report.merge_time.measured}/${report.merge_time.eligible} merged PRs`}
@@ -75,171 +128,176 @@ export default function PullRequests({
                     ? GitPullRequestClosed
                     : Diff
             }
-            selected={label.startsWith("Lines") ? linesOnly : undefined}
+            color={
+              label === "Merged"
+                ? "var(--violet)"
+                : label === "Lines added"
+                  ? "var(--green)"
+                  : label === "Lines removed"
+                    ? "var(--red)"
+                    : "var(--blue)"
+            }
+            selected={measure === label}
             key={label}
             label={label}
             value={coverage ? value : "—"}
             note={`${coverage}/${report.total.prs} PRs with source data`}
             trend={trends[label] ?? null}
-            onClick={
-              label.startsWith("Lines")
-                ? () => {
-                    setGroup("Pull request");
-                    setLinesOnly(true);
-                  }
-                : undefined
-            }
+            onClick={() => select(label)}
           />
         ))}
       </div>
-      {Object.keys(report.merge_time_by_size).length > 0 && (
+      <div className="snapshot-charts">
         <section className="chart-panel">
-          <h2>Time to merge by diff size</h2>
-          <div>
-            <Table aria-label="Time to merge by diff size">
-              <thead>
-                <tr>
-                  <th>Changed lines</th>
-                  <th>Median</th>
-                  <th>P90</th>
-                  <th>Measured / merged</th>
-                </tr>
-              </thead>
-              <tbody>
-                {["Under 100", "100–499", "500 or more", "Unknown"].map((b) => {
-                  const d = report.merge_time_by_size[b];
-                  return (
-                    d && (
-                      <tr key={b}>
-                        <td>{b}</td>
-                        <td>{elapsed(d.median)}</td>
-                        <td>{elapsed(d.p90)}</td>
-                        <td>
-                          {d.measured}/{d.eligible}
-                        </td>
-                      </tr>
-                    )
-                  );
-                })}
-              </tbody>
-            </Table>
-          </div>
+          <DurationBars
+            select={select}
+            heading="Time to merge by diff size"
+            rows={["Under 100", "100–499", "500 or more", "Unknown"].flatMap(
+              (size) => {
+                const distribution = report.merge_time_by_size[size];
+                return distribution ? [{ label: size, distribution }] : [];
+              },
+            )}
+          />
+          <p className="chart-note">
+            Creation to merge · grouped by changed lines
+          </p>
         </section>
-      )}
-      <section className="chart-panel">
-        <div
-          className="view-tabs"
-          role="tablist"
-          aria-label="PR metric grouping"
-        >
-          {["Pull request", "Developer", "Repository"].map((name) => (
+        <section className="chart-panel">
+          <h2>Observed state hours</h2>
+          {states.map((state, i) => (
             <button
-              role="tab"
-              aria-selected={group === name}
-              key={name}
-              onClick={() => {
-                setGroup(name);
-                setLinesOnly(false);
-              }}
+              type="button"
+              className="state-hours"
+              key={state}
+              onClick={() => select(state)}
             >
-              {name}
+              <span>{state}</span>
+              <b>{hours(observed[state])}</b>
+              <span className="bar-track">
+                <span
+                  style={{
+                    width: `${(100 * (observed[state] ?? 0)) / maxHours}%`,
+                    background: `var(--${["muted", "violet", "green"][i]})`,
+                  }}
+                />
+              </span>
+              <small>
+                {report.state_counts[state] ?? 0}/{report.total.prs} PRs
+              </small>
             </button>
           ))}
-        </div>
-        {linesOnly && (
+          <p className="chart-note">
+            Estimated between refreshes. Select a state to inspect contributing
+            PRs.
+          </p>
+        </section>
+      </div>
+      <section
+        ref={evidence}
+        tabIndex={-1}
+        aria-labelledby="pr-measure"
+        className="chart-panel pr-evidence"
+      >
+        <header className="metric-heading">
+          <h2 id="pr-measure">{measure || "Pull request evidence"}</h2>
+          <ViewTabs
+            label="PR metric grouping"
+            options={groupings}
+            view={group}
+            change={setGroup}
+          />
+        </header>
+        {measure && (
           <p className="coverage">
-            PRs with recorded diff sizes ·{" "}
-            <button className="table-title" onClick={() => setLinesOnly(false)}>
+            {definitions[band ? "Time to merge" : measure]}{" "}
+            {band && `${band.measured}/${band.eligible} timed. `}
+            {states.includes(measure) &&
+              "Intervals end at the next observation, clipped to the selected dates. Closed PRs and failed scopes contribute no hours for that interval. "}
+            {report.matching} matching PRs ·{" "}
+            <button className="table-title" onClick={() => setGroup(group)}>
               Show all
             </button>
           </p>
         )}
-        <div>
-          <Table aria-label="Pull request metrics">
-            <thead>
-              <tr>
-                <th>{group}</th>
-                <th>Opened</th>
-                <th>Closed</th>
-                <th>Merged</th>
-                <th>Added</th>
-                <th>Removed</th>
-                <th>Draft time</th>
-                <th>In review</th>
-                <th>Ready to merge</th>
-              </tr>
-            </thead>
-            <tbody>
-              {group === "Pull request"
-                ? report.rows
-                    .filter(
-                      (row) =>
-                        !linesOnly ||
-                        (row.additions != null && row.deletions != null),
-                    )
-                    .map((row) => (
-                      <tr key={row.item.id}>
-                        <td>
-                          <button
-                            className="table-title"
-                            onClick={() => open(row.item.id)}
-                          >
-                            {row.item.key} · {row.item.title}
-                          </button>
-                          <small>{row.author}</small>
-                        </td>
-                        {[row.opened, row.closed, row.merged].map((v, i) => (
-                          <td key={i}>{v === null ? "—" : v ? "1" : "0"}</td>
-                        ))}
-                        <td>{row.additions ?? "—"}</td>
-                        <td>{row.deletions ?? "—"}</td>
-                        {["Draft", "In review", "Ready to merge"].map(
-                          (state) => (
-                            <td key={state}>
-                              {hours(row.observed_hours[state])}
-                            </td>
-                          ),
-                        )}
-                      </tr>
-                    ))
-                : Object.entries(
-                    group === "Developer"
-                      ? report.developers
-                      : report.repositories,
-                  ).map(([name, total]) => (
-                    <tr key={name}>
-                      <td>
-                        {group === "Repository" ? (
-                          <ObjectLink kind="repo" href={repoHref(name)}>
-                            {name}
-                          </ObjectLink>
-                        ) : (
-                          <ObjectLink kind="person" href={developerHref(name)}>
-                            {name}
-                          </ObjectLink>
-                        )}
-                        <small> · {total.prs} PRs</small>
-                      </td>
-                      <td>{total.opened}</td>
-                      <td>{total.closed}</td>
-                      <td>{total.merged}</td>
-                      <td>{total.lines_coverage ? total.additions : "—"}</td>
-                      <td>{total.lines_coverage ? total.deletions : "—"}</td>
-                      {["Draft", "In review", "Ready to merge"].map((state) => (
-                        <td key={state}>
-                          {hours(total.observed_hours[state])}
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
-            </tbody>
-          </Table>
-        </div>
-        {!report.rows.length && (
+        <ReportTable<Row>
+          name="pulls"
+          label="Pull request metrics"
+          rows={records}
+          total={group === "Pull request" ? report.matching : undefined}
+          record={
+            group === "Pull request"
+              ? (r) => historicalTarget(r.item!, open)
+              : undefined
+          }
+          columns={[
+            {
+              id: "name",
+              label: group,
+              value: (r) => r.name,
+              cell: (r) => (
+                <>
+                  {r.item ? (
+                    <button className="table-title">
+                      <span title={r.item.title}>
+                        {r.name} · {r.item.title}
+                      </span>
+                    </button>
+                  ) : (
+                    <ObjectLink
+                      kind={group === "Repository" ? "repo" : "person"}
+                      href={
+                        group === "Repository"
+                          ? repoHref(r.name)
+                          : developerHref(r.name, params)
+                      }
+                    >
+                      {r.name}
+                    </ObjectLink>
+                  )}
+                  <small>{r.description}</small>
+                </>
+              ),
+            },
+            ...(group === "Pull request"
+              ? [
+                  {
+                    id: "duration",
+                    label: "Time to merge",
+                    value: (r: Row) => r.duration,
+                    cell: (r: Row) => elapsed(r.duration),
+                  },
+                ]
+              : []),
+            ...(
+              ["opened", "closed", "merged", "added", "removed"] as const
+            ).map((id) => ({
+              id,
+              label: id[0].toUpperCase() + id.slice(1),
+              value: (r: Row) => r[id],
+              cell: (r: Row) => r[id]?.toLocaleString() ?? "—",
+            })),
+            ...states.map((id) => ({
+              id,
+              label: id === "Draft" ? "Draft time" : id,
+              value: (r: Row) => r.time[id] ?? null,
+              cell: (r: Row) => hours(r.time[id]),
+            })),
+          ]}
+        />
+        {!records.length && (
           <p className="muted">
-            No retained pull requests match these filters.
+            No retained pull requests match this selection.
           </p>
         )}
+        <details className="metric-method">
+          <summary>How PRs are measured</summary>Events use source timestamps
+          within the range and are attributed to the author. Lines use the
+          latest retained diff. Falcon backfills GitHub PRs in resumable
+          batches. Counts and diffs may be incomplete while backfill is in
+          progress. State hours are estimates clipped to the range; transitions
+          between refreshes can be missed. A dash means unavailable.
+        </details>
       </section>
     </>
   );

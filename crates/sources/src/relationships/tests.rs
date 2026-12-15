@@ -16,8 +16,7 @@ fn item(id: &str, key: &str, url: &str) -> Item {
         people: vec![],
         description: String::new(),
         updated_at: String::new(),
-        ci: None,
-        merge_status: None,
+        checks: None,
         raw: serde_json::Value::Null,
     }
 }
@@ -34,6 +33,36 @@ fn pull_requests() -> Vec<Item> {
             )
         })
         .to_vec()
+}
+
+#[test]
+fn incremental_extraction_revisits_incoming_links_when_aliases_change() {
+    let mut relations = Relationships::default();
+    let mut s = Snapshot {
+        items: pull_requests().into(),
+        ..Default::default()
+    };
+    s.items[0].description = "depends-on: owner/repo#10".into();
+    relations.update(&Snapshot::default(), &mut s);
+    let target = |s: &Snapshot| {
+        s.edges
+            .iter()
+            .find(|e| e.relation == Relation::DependsOn)
+            .unwrap()
+            .to
+            .clone()
+    };
+    assert_eq!(target(&s), s.items[1].id);
+    let old = s.clone();
+    s.items[1].key = "owner/repo#20".into();
+    relations.update(&old, &mut s);
+    assert_eq!(target(&s), "owner/repo#10");
+    let old = s.clone();
+    s.items[0].description.clear();
+    s.items[2].raw = json!({"comments":[{"body":"depends-on: owner/repo#20"}]});
+    relations.update(&old, &mut s);
+    assert_eq!(target(&s), s.items[1].id);
+    assert!(s.edges.iter().all(|e| e.from == s.items[2].id));
 }
 
 fn references_in(body: &str, targets: &[Item]) -> Vec<String> {

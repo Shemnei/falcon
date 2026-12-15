@@ -1,11 +1,5 @@
 import type { Item } from "../types";
-import {
-  ObjectLink,
-  commitHref,
-  releaseHref,
-  scopeHref,
-  nodeId,
-} from "../objectLinks";
+import { ObjectLink, commitHref, Account } from "../objectLinks";
 import { record } from "./content";
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
@@ -13,7 +7,13 @@ const list = (v: unknown) => (Array.isArray(v) ? v.map(record) : []);
 function people(values: string[], empty: string) {
   return [...new Set(values.filter(Boolean))].join(", ") || empty;
 }
-export default function PrSidebar({ item }: { item: Item }) {
+export default function PrSidebar({
+  item,
+  context,
+}: {
+  item: Item;
+  context?: URLSearchParams;
+}) {
   const raw = record(item.raw),
     merged = item.source_status === "MERGED";
   const merge = str(record(raw.mergeCommit).oid),
@@ -21,7 +21,7 @@ export default function PrSidebar({ item }: { item: Item }) {
   const labels = list(raw.labels)
     .map((l) => str(l.name))
     .filter(Boolean);
-  const delivery = item.pr_delivery;
+  const author = str(record(raw.author).login);
   return (
     <aside className="pr-sidebar" aria-label="Pull request facts">
       <h3>Pull request</h3>
@@ -33,47 +33,6 @@ export default function PrSidebar({ item }: { item: Item }) {
               {raw.mergedAt
                 ? new Date(String(raw.mergedAt)).toLocaleString()
                 : "Not recorded"}
-            </dd>
-          </>
-        )}
-        {merged && (
-          <>
-            <dt>Published releases</dt>
-            <dd>
-              {delivery?.releases.length
-                ? delivery.releases.map((tag) => (
-                    <ObjectLink
-                      key={tag}
-                      kind="release"
-                      href={releaseHref(item.scope, tag)}
-                    >
-                      {tag}
-                    </ObjectLink>
-                  ))
-                : "No confirmed tag"}
-            </dd>
-            <dt>Environments</dt>
-            <dd>
-              {delivery?.environments.length
-                ? delivery.environments.map(([env, at, current]) => (
-                    <div key={env}>
-                      <ObjectLink
-                        kind="deployment"
-                        href={scopeHref("GitHub", item.scope, [
-                          nodeId("environment", item.scope, env),
-                        ])}
-                      >
-                        {env}
-                      </ObjectLink>
-                      <small>
-                        {current
-                          ? "Latest successful deployment"
-                          : "Last confirmed"}{" "}
-                        · {new Date(at).toLocaleString()}
-                      </small>
-                    </div>
-                  ))
-                : "No confirmed deployment"}
             </dd>
           </>
         )}
@@ -98,11 +57,21 @@ export default function PrSidebar({ item }: { item: Item }) {
           </>
         )}
       </dl>
-      <details>
+      <details open>
         <summary>People & reviews</summary>
         <dl>
           <dt>Author</dt>
-          <dd>{str(record(raw.author).login) || "Not recorded"}</dd>
+          <dd>
+            {author ? (
+              <Account
+                id={author}
+                profiles={item.author_profiles}
+                context={context}
+              />
+            ) : (
+              "Not recorded"
+            )}
+          </dd>
           <dt>Assignees</dt>
           <dd>
             {people(
@@ -146,12 +115,6 @@ export default function PrSidebar({ item }: { item: Item }) {
               {sha.slice(0, 12) || "Not recorded"}
             </ObjectLink>
           </dd>
-          {!!raw.baseRefName && (
-            <>
-              <dt>Target branch</dt>
-              <dd>{str(raw.baseRefName)}</dd>
-            </>
-          )}
           <dt>Updated</dt>
           <dd>
             {item.updated_at

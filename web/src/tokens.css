@@ -1,0 +1,62 @@
+:root {
+  font:
+    14px/1.5 Inter,
+    system-ui,
+    sans-serif;
+  --mono:
+    ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  color: var(--text);
+  background: var(--bg);
+  font-variant-numeric: tabular-nums;
+  --type-micro: calc(1rem - 2px);
+  --type-meta: calc(1rem - 1px);
+  --type-label: var(--type-meta);
+  --type-body: 1rem;
+  --type-section: calc(1rem + 2px);
+  --type-subtitle: calc(1rem + 6px);
+  --type-heading: 24px;
+  --rail: 240px;
+  --gutter: 32px;
+  --section-gap: 24px;
+  --inset: 16px;
+  --control: 36px;
+  --control-pad: 12px;
+  --icon: 16px;
+  --row: 44px;
+  --corner-control: 6px;
+  --corner-panel: 8px;
+}
+:root[data-density="Compact"] {
+  font-size: 13px;
+  --type-heading: 20px;
+  --rail: 208px;
+  --gutter: 20px;
+  --section-gap: 16px;
+  --inset: 10px;
+  --control: 30px;
+  --control-pad: 8px;
+  --icon: 14px;
+  --row: 32px;
+}
+:root[data-density="Comfortable"] {
+  font-size: 15px;
+  --type-heading: 26px;
+  --rail: 256px;
+  --gutter: 40px;
+  --section-gap: 32px;
+  --inset: 20px;
+  --control: 40px;
+  --control-pad: 16px;
+  --icon: 18px;
+  --row: 52px;
+}
+@media (max-width: 760px) {
+  :root[data-density] {
+    --rail: 46px;
+    --gutter: 12px;
+    --section-gap: 16px;
+    --inset: 12px;
+    --control-pad: 8px;
+    --type-heading: 20px;
+  }
+}

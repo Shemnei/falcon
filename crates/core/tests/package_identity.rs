@@ -142,9 +142,10 @@ fn internal_ownership_uses_the_same_python_identity_without_crossing_boundaries(
         second.name = "org/other-owner".into();
         // Both published and upcoming ownership use the same key.
         second.upcoming.apply(
-            ComponentOutcome::Fresh(second.releases.value.pop()),
+            ComponentOutcome::Fresh(Some(second.releases.value[0].clone())),
             "observed",
         );
+        second.releases.value.truncate(0);
         let wrong_ecosystem = repository(vec![], vec![package("npm", "foo-bar")]);
         let wrong_package = repository(vec![], vec![package("pip", "foobar")]);
         owner.name = "org/owner".into();

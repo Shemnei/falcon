@@ -1,0 +1,121 @@
+.graph-canvas {
+  flex: 1;
+  min-height: 0;
+  border: 1px solid var(--line);
+  overflow: hidden;
+  position: relative;
+}
+.object-graph {
+  height: min(52vh, 550px);
+  min-height: 270px;
+  display: flex;
+}
+.graph-legend {
+  top: 14px;
+  left: 14px;
+  color: var(--muted);
+  font-size: var(--type-meta);
+  display: flex;
+  gap: 7px;
+  align-items: center;
+}
+.react-flow__node-default {
+  background: var(--raised) !important;
+  border-color: var(--line) !important;
+  text-align: left !important;
+}
+.graph-node {
+  display: flex;
+  flex-direction: column;
+}
+.graph-node small {
+  font-size: var(--type-meta);
+}
+.graph-node strong {
+  font-weight: 500;
+  font-size: var(--type-body);
+  color: var(--text);
+}
+.graph-node > span:not(.status-chip) {
+  font-size: var(--type-meta);
+  color: var(--muted);
+}
+.react-flow__edge-text {
+  font-size: var(--type-meta) !important;
+}
+.react-flow__edge-textbg {
+  fill: var(--on-accent) !important;
+}
+.graph-dim {
+  opacity: 0.48;
+}
+.graph-canvas .graph-focus {
+  outline: 2px solid var(--accent);
+}
+.graph-link-focus path.react-flow__edge-path {
+  stroke-width: 2.5;
+}
+.graph-canvas {
+  display: flex;
+  flex-direction: column;
+}
+.graph-legend {
+  position: static;
+  justify-content: space-between;
+  padding: var(--control-pad) var(--inset);
+  background: var(--panel);
+  border: 0;
+  border-bottom: 1px solid var(--line);
+}
+.graph-legend strong {
+  color: var(--text);
+}
+.graph-canvas .react-flow {
+  container: diagram / size;
+  flex: 1;
+  min-height: 0;
+  --xy-background-color: var(--bg);
+  --xy-edge-stroke: var(--muted);
+  --xy-node-color: var(--text);
+  --xy-controls-button-background-color: var(--panel);
+  --xy-controls-button-color: var(--text);
+  --xy-controls-button-border-color: var(--line);
+  --xy-minimap-background-color: var(--panel);
+  --xy-minimap-mask-background-color: var(--scrim);
+}
+@container diagram (width < 600px) or (height < 210px) {
+  .react-flow__minimap {
+    display: none;
+  }
+}
+.react-flow__node-default {
+  border-radius: var(--corner-control) !important;
+  border-left: 3px solid var(--blue) !important;
+  color: var(--text);
+}
+.graph-record {
+  margin: -10px;
+  padding: var(--control-pad);
+  font-size: var(--type-body);
+  cursor: pointer;
+}
+.graph-record:focus-visible {
+  outline: 2px solid var(--accent);
+}
+.graph-node {
+  padding: 0;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+.graph-node small {
+  color: var(--blue);
+}
+.react-flow__edge-text {
+  fill: var(--text);
+}
+.react-flow__edge-textbg {
+  fill: var(--panel) !important;
+}
+.react-flow__controls button {
+  border-radius: var(--corner-control);
+}

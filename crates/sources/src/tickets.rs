@@ -107,8 +107,7 @@ pub fn jira(config: &JiraConfig, since: Option<&str>, item: Option<&str>) -> Res
                     .unwrap_or_default(),
                 description: adf_text(&fields["description"]),
                 updated_at: text(fields, "updated"),
-                ci: None,
-                merge_status: None,
+                checks: None,
                 raw,
             });
         }
@@ -220,8 +219,7 @@ pub fn linear(config: &LinearConfig, since: Option<&str>, item: Option<&str>) ->
                     .unwrap_or_default(),
                 description: text(issue, "description"),
                 updated_at: text(issue, "updatedAt"),
-                ci: None,
-                merge_status: None,
+                checks: None,
                 raw,
             });
         }

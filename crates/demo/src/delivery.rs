@@ -34,19 +34,19 @@ pub fn build(
     at: DateTime<Utc>,
 ) -> Vec<Repository> {
     scenario.repositories.iter().map(|spec| {
-        let releases = [("v1.0.0", 10, true), ("v1.1.0", 2, false)]
+        let releases = [("v1.1.0", 2, false), ("v1.0.0", 10, true)]
             .into_iter()
             .filter_map(|(tag, days, baseline)| {
                 let published = options.at - Duration::days(days);
                 (published <= at).then(|| release(spec, items, tag, baseline, Some(published), at))
-            }).collect::<Vec<_>>();
+            }).collect::<Records<_>>();
         let branch = scenario.config.release_branches.get(&spec.name).map(String::as_str).unwrap_or("main");
         let mut candidate = release(spec, items, branch, false, None, at);
         if let Some(error) = &spec.candidate_inventory_error {
             candidate.inventory.status = EvidenceState::Failed { error: error.clone(), last_success: Some((at - Duration::hours(12)).to_rfc3339()) };
             candidate.notes.push("Synthetic failed read retaining an earlier successful inventory.".into());
         }
-        let mut advisories = fresh(spec.advisories.clone(), at);
+        let mut advisories = fresh(Records::from(spec.advisories.clone()), at);
         if let Some(error) = &spec.advisories_error {
             advisories.status = EvidenceState::Failed { error: error.clone(), last_success: Some((at - Duration::hours(12)).to_rfc3339()) };
         }
@@ -55,10 +55,10 @@ pub fn build(
             let ancestors: Vec<_> = items.iter().filter(|item| item.scope == spec.name && item.source_status == "MERGED" && item.raw["mergedAt"].as_str().is_some_and(|at| at <= release.published_at.as_str())).filter_map(|item|item.raw["headRefOid"].as_str().map(str::to_owned)).collect();
             ["staging", "production"].into_iter().enumerate().map(move |(j, environment)| Deployment {
                 ancestors: ancestors.clone(),
-                observed_success: !(i == 1 && j == 1),
+                observed_success: !(i == 0 && j == 1 && spec.name.ends_with("/web")),
                 id: Some((i * 10 + j + 1) as u64),
                 environment: environment.into(), sha: sha.clone(), reference: release.tag.clone(),
-                state: if i == 1 && j == 1 { "failure" } else { "success" }.into(),
+                state: if i == 0 && j == 1 && spec.name.ends_with("/web") { "failure" } else { "success" }.into(),
                 created_at: release.published_at.clone(),
                 url: format!("https://github.com/{}/deployments/{}", spec.name, i * 10 + j + 1),
             })
@@ -80,7 +80,7 @@ fn release(
     at: DateTime<Utc>,
 ) -> Release {
     let hash = crate::items::variation(0, &format!("{}:{tag}", spec.name));
-    let sha = format!("{hash:040x}");
+    let sha = format!("{hash:016x}{hash:024x}");
     let included = items
         .iter()
         .filter(|item| item.source == Source::GitHub && item.scope == spec.name)

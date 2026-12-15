@@ -256,7 +256,7 @@ pub(super) fn step_release(
     baseline: Option<&str>,
     previous: Option<&Repository>,
     cursor: &mut super::GitHubCursor,
-) -> Result<(RepositoryObservation, bool)> {
+) -> Result<(ReleaseObservation, bool)> {
     let mut work: ReleaseWork = if cursor.data.is_null() {
         ReleaseWork::default()
     } else {
@@ -266,16 +266,6 @@ pub(super) fn step_release(
         tag: label.into(),
         ..Default::default()
     };
-    if let Some(old) = previous.and_then(|r| {
-        r.releases.value.iter().find(|r| r.tag == label).or(r
-            .upcoming
-            .value
-            .as_ref()
-            .filter(|r| r.tag == label))
-    }) {
-        entry.url = old.url.clone();
-        entry.published_at = old.published_at.clone();
-    }
     let mut done = false;
     let phase = cursor.phase;
     let step = (|| -> Result<()> {
@@ -443,26 +433,9 @@ pub(super) fn step_release(
         if phase == 0 || phase >= 3 {
             return Err(error);
         }
-        let error = format!("{error:#}");
-        match phase {
-            0 => {
-                entry.resolved_commit = ComponentOutcome::Failed(error.clone());
-                entry.inventory =
-                    ComponentOutcome::Failed(format!("Commit resolution unavailable: {error}"));
-                entry.pull_requests =
-                    ComponentOutcome::Failed(format!("Commit resolution unavailable: {error}"));
-                done = true;
-            }
-            1 | 2 => {
-                entry.inventory = ComponentOutcome::Failed(error);
-                work.inventory_retry_phase = Some(phase);
-                cursor.phase = 3;
-            }
-            _ => {
-                entry.pull_requests = ComponentOutcome::Failed(error);
-                done = true;
-            }
-        }
+        entry.inventory = ComponentOutcome::Failed(format!("{error:#}"));
+        work.inventory_retry_phase = Some(phase);
+        cursor.phase = 3;
         cursor
             .retry_after
             .insert(label.into(), chrono::Utc::now().timestamp() + 300);
@@ -475,14 +448,7 @@ pub(super) fn step_release(
         done = false;
     }
     cursor.data = serde_json::to_value(work)?;
-    Ok((
-        RepositoryObservation {
-            releases: ComponentOutcome::Fresh(vec![entry]),
-            merge_releases: true,
-            ..Default::default()
-        },
-        done,
-    ))
+    Ok((entry, done))
 }
 
 fn collect_tree(
@@ -688,6 +654,35 @@ mod tests {
     use serde_json::json;
     use std::{cell::RefCell, collections::BTreeMap};
 
+    fn discovered() -> Repository {
+        let mut repo = Repository {
+            name: "org/repo".into(),
+            ..Default::default()
+        };
+        repo.observe(
+            RepositoryObservation {
+                releases: ComponentOutcome::Fresh(
+                    ["v1", "v0"]
+                        .map(|tag| ReleaseObservation {
+                            tag: tag.into(),
+                            ..Default::default()
+                        })
+                        .into(),
+                ),
+                ..Default::default()
+            },
+            "list",
+        );
+        repo
+    }
+
+    fn detail(entry: ReleaseObservation) -> RepositoryObservation {
+        RepositoryObservation {
+            release_detail: Some(entry),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn resumable_release_freezes_refs_reuses_inventory_and_pages_comparisons() {
         let mut client = provider();
@@ -706,10 +701,7 @@ mod tests {
         for (sha, number) in [("c1", 1), ("c2", 2)] {
             client.responses.insert(format!("repos/org/repo/commits/{sha}/pulls?per_page=25&page=1"), json!([{"number":number,"merged_at":"at","base":{"repo":{"full_name":"org/repo"}}}]));
         }
-        let mut repo = Repository {
-            name: "org/repo".into(),
-            ..Default::default()
-        };
+        let mut repo = discovered();
         let mut cursor = super::super::GitHubCursor::default();
         let (observation, done) = step_release(
             &client,
@@ -721,7 +713,7 @@ mod tests {
         )
         .unwrap();
         assert!(!done);
-        repo.observe(observation, "resolve");
+        repo.observe(detail(observation), "resolve");
         assert_eq!(repo.releases.value[0].resolved_commit.value.sha, "sha1");
         // Simulate names moving and process restarts between each small request.
         client
@@ -738,7 +730,7 @@ mod tests {
                 &mut cursor,
             )
             .unwrap();
-            repo.observe(observation, "step");
+            repo.observe(detail(observation), "step");
             if done {
                 break;
             }
@@ -773,7 +765,7 @@ mod tests {
             "repos/org/repo/compare/base...sha1?per_page=25&page=1".into(),
             json!({"status":"identical","total_commits":0,"commits":[]}),
         );
-        let mut repo = Repository::default();
+        let mut repo = discovered();
         let mut cursor = super::super::GitHubCursor::default();
         for _ in 0..12 {
             let (observation, done) = step_release(
@@ -785,7 +777,7 @@ mod tests {
                 &mut cursor,
             )
             .unwrap();
-            repo.observe(observation, "step");
+            repo.observe(detail(observation), "step");
             if done {
                 break;
             }
@@ -816,7 +808,7 @@ mod tests {
                 &mut cursor,
             )
             .unwrap();
-            repo.observe(observation, "retry");
+            repo.observe(detail(observation), "retry");
             if done {
                 break;
             }
@@ -921,7 +913,13 @@ mod tests {
                 );
             }
             let observation = observe_deployments(&client, "org/repo", Some(&repo));
-            repo.deployments.apply(observation, "poll");
+            repo.observe(
+                RepositoryObservation {
+                    deployments: observation,
+                    ..Default::default()
+                },
+                "poll",
+            );
             let d = &repo.deployments.value[0];
             assert_eq!(d.state, state);
             assert_eq!(
@@ -1044,15 +1042,15 @@ mod tests {
             "third",
         );
         assert!(!observed.releases.value[0].inventory.status.is_fresh());
-        for inventory in cached
-            .releases
-            .value
-            .iter_mut()
-            .chain(cached.upcoming.value.iter_mut())
-        {
-            inventory
-                .inventory
-                .apply(ComponentOutcome::Failed("blob timeout".into()), "second");
+        let fail = |r: &mut Release| {
+            r.inventory
+                .apply(ComponentOutcome::Failed("blob timeout".into()), "second")
+        };
+        for i in 0..cached.releases.value.len() {
+            fail(&mut cached.releases.value[i]);
+        }
+        if let Some(candidate) = &mut cached.upcoming.value {
+            fail(candidate);
         }
         reuse.responses.insert(
             "repos/org/repo/commits/v1".into(),

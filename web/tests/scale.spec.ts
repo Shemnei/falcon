@@ -1,5 +1,38 @@
+import {bootstrap,evidenceRoutes} from "./fixtures";
 import { expect, test } from '@playwright/test';
-import { workspace, rows, workResult } from './fixtures';
+import { workspace, rows, workResult,delivery } from './fixtures';
+
+test('Overview skips 20,000 historical PRs and release pages only hydrate opened work',async ({page})=>{
+  const data=workspace();
+  const repo=delivery();
+  const release=repo.releases[0];
+  const history=Array.from({length:200},(_,i)=>({...release,release:{...release.release,tag:`v${200-i}`},investigation:{...release.investigation,prs:Array.from({length:100},(_,j)=>`history-${i}-${j}`),tickets:[],checks:[],requirements:[]}}));
+  await evidenceRoutes(page,data);
+  await page.route('**/api/state',route=>route.fulfill({json:bootstrap(data)}));
+  const requests:string[][]=[];
+  page.on('request',req=>{if(req.url().endsWith('/api/evidence'))requests.push(req.postDataJSON().ids);});
+  await page.route('**/api/delivery/repositories*',route=>{
+    const q=new URL(route.request().url()).searchParams;
+    const page=Number(q.get('page'));
+    const releases=q.has('tag')?history.filter(r=>r.release.tag===q.get('tag')):[history[0]];
+    const published=history.slice(page*10,page*10+10).map(r=>({...repo.published[0],tag:r.release.tag,prs:100}));
+    return route.fulfill({json:{repositories:[{...repo,release_count:200,releases,published,page,pages:20}]}});
+  });
+  await page.goto('/#/repos/acme%2Fplatform');
+  await expect(page.locator('.delivery-metrics')).toContainText('200');
+  await expect(page.locator('.work-ref').first()).toBeVisible();
+  expect(requests).toHaveLength(1);
+  await page.getByRole('tab',{name:'Releases',exact:true}).click();
+  await page.getByRole('button',{name:'Next history page'}).click();
+  const card=page.locator('.release-card').filter({hasText:'v190'});
+  await expect(card).toBeVisible();
+  expect(requests.flat().some(id=>id.startsWith('history-'))).toBeFalsy();
+  await card.locator('summary').first().getByText('100 PRs').click();
+  await expect.poll(()=>requests.flat().filter(id=>id.startsWith('history-'))).toEqual(history[10].investigation.prs);
+  await page.getByRole('tab',{name:'Environments'}).click();
+  await expect(page.getByText(/Deployment history/)).toBeVisible();
+  expect(requests.flat().filter(id=>id.startsWith('history-'))).toHaveLength(100);
+});
 
 test('40,000 work summaries use server pages and load source details only when opened', async ({ page }) => {
   const data = workspace();
@@ -8,26 +41,27 @@ test('40,000 work summaries use server pages and load source details only when o
   data.data.snapshot.items = Array.from({ length: 40000 }, (_, i) => ({ ...base, id: `large-${i}`, key: `PR-${i}`, title: `Large work ${i}`, scope: `org/repo-${i % 200}`, description: undefined, raw: undefined }));
   const allRows = rows(data);
   let details = 0;
-  await page.route('**/api/state', route => route.fulfill({ json: data }));
+  await evidenceRoutes(page,data);
+  await page.route('**/api/state', route => route.fulfill({ json:bootstrap(data)}));
   await page.route('**/api/query', route => {
     const { offset = 0, limit = 100 } = route.request().postDataJSON();
     return route.fulfill({ json: { ...workResult(allRows), offset, limit, rows: allRows.slice(offset, offset + limit) } });
   });
-  await page.route('**/api/delivery', route => route.fulfill({ json: { repositories: [] } }));
+  await page.route('**/api/delivery/repositories*', route => route.fulfill({ json: { repositories: [] } }));
   await page.route('**/api/item?*', route => {
     details++;
     const id = new URL(route.request().url()).searchParams.get('id');
     const item = data.data.snapshot.items.find(item => item.id === id)!;
     return route.fulfill({ json: { ...item, description: 'Loaded on demand', raw: { comments: [] } } });
   });
-  await page.goto('/');
+  await page.goto('/#/work');
   await expect(page.locator('.work-card')).toHaveCount(100);
   expect(details).toBe(0);
   await page.getByRole('button', { name: 'Next work page', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Large work 100', exact: true })).toBeVisible();
   await expect(page.locator('.work-card')).toHaveCount(100);
   await page.getByRole('button', { name: 'Large work 100', exact: true }).click();
-  await expect(page.getByRole('dialog').getByText('Loaded on demand', { exact: true })).toBeVisible();
+  await expect(page.getByRole('complementary', {name:'Inspector'}).getByText('Loaded on demand', { exact: true })).toBeVisible();
   expect(details).toBe(1);
 });
 
@@ -39,9 +73,10 @@ test('hundreds of scopes and developers stay bounded, searchable and editable du
   data.settings.config.linear = { token_env: 'LINEAR_TOKEN', teams: Array.from({ length: 200 }, (_, i) => `L${number(i)}`) };
   data.settings.config.users = Array.from({ length: 200 }, (_, i) => ({ name: `Developer ${number(i)}`, github: [`dev${i}`], jira: [], linear: [] }));
   data.refresh.syncing = true;
-  await page.route('**/api/state', route => route.fulfill({ json: data }));
+  await evidenceRoutes(page,data);
+  await page.route('**/api/state', route => route.fulfill({ json:bootstrap(data)}));
   await page.route('**/api/query', route => route.fulfill({ json: workResult(rows(data)) }));
-  await page.route('**/api/delivery', route => route.fulfill({ json: { repositories: [] } }));
+  await page.route('**/api/delivery/repositories*', route => route.fulfill({ json: { repositories: [] } }));
   await page.route('**/api/preferences', route => {
     const patch = route.request().postDataJSON();
     if (patch.filter) data.settings.preferences.filter = patch.filter;
@@ -51,7 +86,7 @@ test('hundreds of scopes and developers stay bounded, searchable and editable du
   await page.route('**/api/settings', route => {
     const { draft } = route.request().postDataJSON();
     data.settings.config = draft.config; data.settings.preferences = draft.preferences; data.settings.revision++;
-    return route.fulfill({ json: data });
+    return route.fulfill({ json:bootstrap(data)});
   });
   let interrupted = false;
   const pages: number[] = [];
@@ -62,12 +97,12 @@ test('hundreds of scopes and developers stay bounded, searchable and editable du
     if(index === 3 && !interrupted) { interrupted = true; return route.fulfill({status: 429, body: 'Rate limited'}); }
     return route.fulfill({ json: { choices: Array.from({ length: 100 }, (_, i) => ({ id: `org/available-${number((index - 1) * 100 + i)}`, label: `org/available-${number((index - 1) * 100 + i)}` })), next_cursor: index < 10 ? String(index + 1) : null, message: `Page ${index} of 10` } });
   });
-  await page.goto('/');
+  await page.goto('/#/work');
   await expect(page.locator('.avatar-filter')).toHaveCount(7);
   await page.getByRole('button', { name: 'More developers', exact: true }).click();
   await page.getByLabel('Search developers', { exact: true }).fill('Developer 199');
   await page.getByRole('menuitemradio', { name: 'Developer 199', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Developer 199’s workspace' })).toBeVisible();
+  await expect(page.getByLabel('Active work filters')).toContainText('Developer 199');
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   const settings = page.getByRole('region', { name: 'Workspace settings' });
   const repos = settings.getByRole('table', { name: 'GitHub scopes' });
@@ -87,8 +122,6 @@ test('hundreds of scopes and developers stay bounded, searchable and editable du
   await settings.getByLabel('Search GitHub scopes').fill('available-999');
   await settings.getByRole('button', { name: 'Include all 1 matches', exact: true }).click();
   await settings.getByLabel('Search GitHub scopes').fill('repo-000');
-  await settings.getByLabel('Actions for org/repo-000').click();
-  await settings.getByText('Release branch', { exact: true }).click();
   await settings.getByLabel('Release branch for org/repo-000').fill('release/stable');
   await settings.getByRole('tab', { name: 'Jira', exact: true }).click();
   await expect(settings.getByRole('table', { name: 'Jira scopes' }).getByRole('row')).toHaveCount(25);

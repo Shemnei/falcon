@@ -21,15 +21,3 @@ export function comments(raw: unknown) {
     };
   });
 }
-export function checks(raw: unknown) {
-  const entries = record(raw).statusCheckRollup;
-  return (Array.isArray(entries) ? entries : []).map((entry) => {
-    const check = record(entry);
-    return {
-      name: text(check.name ?? check.context),
-      workflow: text(check.workflowName),
-      status: text(check.conclusion || check.state || check.status),
-      url: text(check.detailsUrl ?? check.targetUrl),
-    };
-  });
-}

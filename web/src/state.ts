@@ -5,6 +5,11 @@ export interface WorkspaceState {
   filter: Filter | null;
 }
 
+/** Delivery conclusions depend on both work (checks and links) and repository evidence. */
+export function investigationVersion({ data, delivery }: AppState) {
+  return `${data.epoch}:${data.revision}:${delivery.revision}`;
+}
+
 export type StateAction =
   | { type: "receive"; update: StateUpdate; applyFilter?: boolean }
   | { type: "filter"; filter: Filter };

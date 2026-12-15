@@ -1,13 +1,14 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
+import { Pagination, pageNumber } from "../components/collection/Pagination";
+import { currentParams, inspectionPatch, patchRoute } from "../navigation";
+import { SaveViewButton } from "../components/primitives/Buttons";
 import {
   ArrowUpRight,
+  CircleDot,
+  Layers3,
+  OctagonAlert,
   CheckCheck,
-  ChevronLeft,
-  ChevronRight,
   GitPullRequest,
-  Settings2,
-  Sparkles,
-  Star,
   Workflow,
 } from "lucide-react";
 import { request } from "../api";
@@ -19,14 +20,21 @@ import type {
   WorkResult,
 } from "../types";
 import { stages, stageName } from "../types";
-import { Empty, LoadError, Spinner } from "../ui";
+import { Empty, LoadError } from "../components/primitives/controls";
+import { Loading } from "../components/primitives/ResourceStatus";
 import { useResource, type Resource } from "../useResource";
 import type { BrowserNode } from "../browser/model";
+import type { RecordTarget } from "../components/collection/Record";
 import { hierarchyEntries, workEntries } from "./presentation";
-import WorkViews from "./WorkViews";
+import WorkViews, { useWorkColumns } from "./WorkViews";
 import WorkToolbar from "./WorkToolbar";
-import { useTableDensity } from "../TablePreferences";
-import { ObjectLink, repoHref } from "../objectLinks";
+
+const metrics = [
+  { key: "active", label: "Active work", icon: Layers3 },
+  { key: "progress", label: "In progress", icon: CircleDot },
+  { key: "review", label: "In review", icon: GitPullRequest },
+  { key: "blocked", label: "Blocked", icon: OctagonAlert },
+] as const;
 
 interface Hierarchy {
   title: string;
@@ -34,13 +42,12 @@ interface Hierarchy {
   parent?: BrowserNode;
   children: BrowserNode[];
   delivery: Resource<{ repositories: DeliveryReport[] }>;
-  open: (id: string) => void;
+  record: (node: BrowserNode) => RecordTarget;
   actions: (node: BrowserNode) => ReactNode;
   kind: string;
   kinds: string[];
   changeKind: (value: string) => void;
-  summary?: ReactNode;
-  detailAction?: ReactNode;
+  overview?: ReactNode;
 }
 
 export default function Work({
@@ -54,6 +61,7 @@ export default function Work({
   breadcrumbs,
   browseScope,
   itemIds,
+  collection,
   hierarchy,
   embeddedTitle,
 }: {
@@ -67,65 +75,43 @@ export default function Work({
   breadcrumbs?: ReactNode;
   browseScope: (item: Item) => void;
   itemIds?: string[];
+  collection?: { source: Item["source"]; scope: string };
   hierarchy?: Hierarchy;
   embeddedTitle?: string;
 }) {
-  const hasWork = itemIds === undefined || itemIds.length > 0;
-  const root = useRef<HTMLElement>(null);
-  const { compact } = useTableDensity();
-  useEffect(() => {
-    const key = (event: KeyboardEvent) => {
-      if (
-        event.key !== "/" ||
-        event.ctrlKey ||
-        event.metaKey ||
-        event.altKey ||
-        event.shiftKey ||
-        event.defaultPrevented
-      )
-        return;
-      if (
-        (event.target as HTMLElement).closest(
-          "input, textarea, select, [contenteditable], [role='dialog'], [role='menu']",
-        ) ||
-        document.querySelector("[role='dialog'], [role='menu']")
-      )
-        return;
-      const input =
-        root.current?.querySelector<HTMLInputElement>(".work-search input");
-      if (input) {
-        event.preventDefault();
-        input.focus();
-      }
-    };
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
-  }, []);
-  // View is presentation-only; hierarchy scope is owned by item_ids.
+  const hasWork = !hierarchy || !!collection || !!itemIds?.length;
+  const params = currentParams();
+  const showSummary =
+    !embeddedTitle &&
+    (!hierarchy || ["Project", "Team"].includes(hierarchy.parent?.kind ?? ""));
+  const focus = showSummary
+    ? metrics.find((m) => m.key === params.get("focus"))
+    : undefined;
+  const setFocus = (key = "") =>
+    patchRoute({ ...inspectionPatch(), focus: key, page: "" });
+  const reset = () => {
+    if (focus) setFocus();
+    if (hierarchy?.kind) hierarchy.changeKind("");
+    changeFilter({
+      text: "",
+      ...(showSummary ? { scope: "" } : {}),
+      ...(hasWork
+        ? { developer: null, favorites_only: false, include_done: false }
+        : {}),
+    });
+  };
+  const columns = useWorkColumns(!!hierarchy, select, browseScope);
+  // Hierarchy membership is independent of the toolbar scope filter.
   const { view: _view, ...workFilter } = filter;
   const query = {
     ...workFilter,
+    focus: focus?.key,
     scope: hierarchy ? "" : filter.scope,
     item_ids: itemIds ?? null,
+    collection,
   };
   // The server owns search semantics; favorites can affect any work query.
   const baseKey = JSON.stringify([query, data.settings.preferences.favorites]);
-  const [pagination, setPagination] = useState({ key: "", page: 0 });
-  const page = pagination.key === baseKey ? pagination.page : 0;
-  const key = JSON.stringify([baseKey, page]);
-  const resource = useResource(
-    hasWork ? key : null,
-    `${data.data.epoch}:${data.data.revision}`,
-    (signal) =>
-      request<WorkResult>(
-        "query",
-        { ...query, offset: page * 100, limit: 100 },
-        "POST",
-        signal,
-      ),
-    100,
-  );
-  const rows = resource.data?.rows ?? [];
   const nodes = (hierarchy?.children ?? [])
     .filter(
       (node) =>
@@ -135,15 +121,43 @@ export default function Work({
           .includes(filter.text.toLowerCase()),
     )
     .sort((a, b) => a.title.localeCompare(b.title));
+  const page = pageNumber(params.get("page"));
+  const offset = Math.max(0, page * 100 - nodes.length);
+  const nodePage = nodes.slice(page * 100, page * 100 + 100);
+  const key = JSON.stringify([baseKey, offset, nodePage.length]);
+  const resource = useResource(
+    hasWork ? key : null,
+    `${data.data.epoch}:${data.data.revision}`,
+    (signal) =>
+      request<WorkResult>(
+        "query",
+        { ...query, offset, limit: Math.max(1, 100 - nodePage.length) },
+        "POST",
+        signal,
+      ),
+    100,
+  );
+  const rows = resource.data?.rows ?? [];
   const entries = [
     ...(hierarchy
-      ? hierarchyEntries(nodes, hierarchy.open, hierarchy.actions)
+      ? hierarchyEntries(nodePage, hierarchy.record, hierarchy.actions)
       : []),
-    ...workEntries(rows, select),
+    ...workEntries(rows.slice(0, 100 - nodePage.length)),
   ];
   const groups = [
     ...new Set([
-      ...(filter.group === "Stage" && !hierarchy ? stages.map(stageName) : []),
+      ...(filter.group === "Stage" && !hierarchy
+        ? stages
+            .filter((stage) => {
+              if (focus?.key === "progress") return stage === "InProgress";
+              if (focus?.key === "review") return stage === "Review";
+              return (
+                stage !== "Done" ||
+                (filter.include_done && focus?.key !== "active")
+              );
+            })
+            .map(stageName)
+        : []),
       ...entries.flatMap((entry) => entry.groups),
     ]),
   ];
@@ -156,129 +170,66 @@ export default function Work({
     !!hierarchy && hierarchy.delivery.loading && !hierarchy.delivery.data;
   const failed = !!resource.error || !!hierarchy?.delivery.error;
   const loading = resource.loading || !!hierarchy?.delivery.loading;
-  const metrics = [
-    {
-      label: "Active work",
-      value: resource.data?.counts.active ?? 0,
-    },
-    {
-      label: "In progress",
-      value: resource.data?.counts.progress ?? 0,
-    },
-    {
-      label: "In review",
-      value: resource.data?.counts.review ?? 0,
-    },
-    {
-      label: "Dependencies",
-      value: resource.data?.counts.blocked ?? 0,
-    },
-  ];
+  const total = nodes.length + (resource.data?.total ?? 0);
+  const stalePage = !loading && !failed && total > 0 && page * 100 >= total;
+  useEffect(() => {
+    if (stalePage) patchRoute({ page: "" }, true);
+  }, [stalePage]);
   return (
     <section
-      ref={root}
-      className={`work-page work-queue${compact ? " compact-queue" : ""}${hierarchy ? " hierarchy-work" : ""}`}
+      className={`work-page work-queue${hierarchy ? " hierarchy-work" : ""}`}
     >
-      {embeddedTitle ? (
+      {hierarchy?.overview ? (
+        hierarchy.overview
+      ) : embeddedTitle ? (
         <h2>{embeddedTitle}</h2>
       ) : (
         <div className="page-heading">
           <div>
-            <h1>
-              {hierarchy?.parent?.url || hierarchy?.parent?.repository ? (
-                <ObjectLink
-                  kind={
-                    hierarchy.parent.kind === "Release" ? "release" : "repo"
-                  }
-                  href={
-                    hierarchy.parent.url ||
-                    repoHref(hierarchy.parent.repository!)
-                  }
-                >
-                  {hierarchy.title}
-                </ObjectLink>
-              ) : (
-                hierarchy?.title ||
-                (filter.developer
-                  ? `${filter.developer}’s workspace`
-                  : "Work overview")
-              )}
-            </h1>
+            <h1>{hierarchy?.title || "Issues & PRs"}</h1>
             {hierarchy?.description && <p>{hierarchy.description}</p>}
           </div>
-          {hierarchy ? (
-            hierarchy.detailAction
-          ) : (
-            <button className="button" onClick={saveView}>
-              <Star size={14} /> Save view
-            </button>
-          )}
+          <div className="button-row">
+            {saveView && <SaveViewButton save={saveView} />}
+          </div>
         </div>
       )}
       {breadcrumbs}
-      {hierarchy?.summary && (
-        <div className="browser-level-summary">{hierarchy.summary}</div>
-      )}
-      {!hierarchy && !embeddedTitle && (
-        <div className="work-summary" aria-label="Work summary">
-          {metrics.map((metric) => (
-            <span key={metric.label}>
-              <strong>{resource.data ? metric.value : "—"}</strong>{" "}
-              {metric.label}
-            </span>
+      {showSummary && configured && (
+        <div className="work-summary" role="group" aria-label="Work summary">
+          {metrics.map(({ key, label, icon: Icon }) => (
+            <button
+              key={key}
+              data-focus={key}
+              aria-pressed={focus?.key === key}
+              onClick={() => setFocus(focus?.key === key ? "" : key)}
+            >
+              <Icon size={16} /> {label}{" "}
+              <strong>{resource.data?.counts[key] ?? "—"}</strong>
+            </button>
           ))}
-          <span className="summary-scope">
-            Across selected scopes · all matches
-          </span>
         </div>
       )}
-      <WorkToolbar
-        fixedCollection={!!embeddedTitle}
-        developers={data.settings.config.users.map((user) => user.name)}
-        filter={filter}
-        changeFilter={changeFilter}
-        scopes={[
-          ...new Set(data.data.snapshot.items.map((item) => item.scope)),
-        ]}
-        hasWork={hasWork}
-        hierarchy={hierarchy}
-        loading={loading}
-      />
-      {resource.data && (
-        <p className="filter-summary queue-result-count" aria-live="polite">
-          {resource.data.total} items
-          {hierarchy ? " in this level" : " matching current filters"}
-        </p>
-      )}
-      {resource.data && (resource.data.total > 100 || page > 0) && (
-        <div className="collection-controls work-pagination">
-          <button
-            className="button"
-            disabled={!page}
-            aria-label="Previous work page"
-            title="Previous work page"
-            onClick={() => setPagination({ key: baseKey, page: page - 1 })}
-          >
-            <ChevronLeft size={14} />
-          </button>
-          <span className="muted">
-            Work {resource.data.total ? resource.data.offset + 1 : 0}–
-            {resource.data.offset + rows.length} of {resource.data.total}
-            <span className="pagination-note">
-              {" "}
-              · Totals include all matches
-            </span>
-          </span>
-          <button
-            className="button"
-            disabled={resource.data.offset + rows.length >= resource.data.total}
-            aria-label="Next work page"
-            title="Next work page"
-            onClick={() => setPagination({ key: baseKey, page: page + 1 })}
-          >
-            <ChevronRight size={14} />
-          </button>
-        </div>
+      {(configured || hierarchy || embeddedTitle) && (
+        <WorkToolbar
+          focus={focus && { label: focus.label, clear: () => setFocus() }}
+          reset={reset}
+          columns={filter.view === "List" && columns.menu}
+          fixedCollection={!!embeddedTitle}
+          developers={data.settings.config.users.map((user) => user.name)}
+          filter={filter}
+          changeFilter={changeFilter}
+          scopes={[
+            ...new Set([
+              ...data.settings.config.repositories,
+              ...(data.settings.config.jira?.projects ?? []),
+              ...(data.settings.config.linear?.teams ?? []),
+            ]),
+          ]}
+          hasWork={hasWork}
+          hierarchy={hierarchy}
+          loading={loading}
+        />
       )}
       {hierarchy?.delivery.error && (
         <LoadError
@@ -287,27 +238,27 @@ export default function Work({
         />
       )}
       {resource.error && (
-        <LoadError error={resource.error} retry={resource.retry} />
+        <LoadError
+          error={resource.error}
+          retry={resource.retry}
+          cached={!!resource.data}
+        />
       )}
-      {loadingHierarchy || (resource.loading && !resource.data) ? (
-        <div className="loading-state">
-          <Spinner />{" "}
-          {loadingHierarchy ? "Loading hierarchy…" : "Loading work…"}
-        </div>
+      {stalePage || loadingHierarchy || (resource.loading && !resource.data) ? (
+        <Loading label={loadingHierarchy ? "hierarchy" : "work"} />
       ) : !configured && !hierarchy ? (
         <div className="welcome-panel">
           <Empty
             icon={<Workflow size={30} />}
-            title="A workspace that works like you do."
+            title="Connect a source to see your work"
             action={
               <button className="button primary" onClick={openSettings}>
                 Connect your sources <ArrowUpRight size={15} />
               </button>
             }
           >
-            Bring your tickets, pull requests, and releases together.
-            <br />
-            Choose what belongs here. We’ll connect the dots.
+            Choose the repositories, projects, or teams to include in Issues &
+            PRs.
           </Empty>
           <div className="welcome-sources">
             <span>
@@ -317,9 +268,6 @@ export default function Work({
             <span>Linear</span>
             <span className="diamond blue">◆</span>
             <span>Jira</span>
-            <span className="welcome-private">
-              <Sparkles size={13} /> Your data stays local
-            </span>
           </div>
         </div>
       ) : !entries.length ? (
@@ -331,8 +279,8 @@ export default function Work({
                 ? `No matching ${embeddedTitle.toLowerCase()}`
                 : hierarchy
                   ? "No matching items at this level"
-                  : data.data.snapshot.items.length
-                    ? "A little breathing room."
+                  : data.data.snapshot.item_count
+                    ? "No matching work"
                     : "Your workspace is connected."
             }
             action={
@@ -341,46 +289,58 @@ export default function Work({
                   Configure sources
                 </button>
               ) : (
-                <button
-                  className="button"
-                  onClick={() => {
-                    hierarchy?.changeKind("");
-                    changeFilter({
-                      text: "",
-                      scope: "",
-                      favorites_only: false,
-                      include_done: true,
-                    });
-                  }}
-                >
+                <button className="button" onClick={reset}>
                   Reset filters
                 </button>
               )
             }
           >
-            {data.data.snapshot.items.length
+            {data.data.snapshot.item_count
               ? "No items match these filters. Try widening your view."
               : "Use Refresh to bring in your work from the selected sources."}
           </Empty>
         )
       ) : (
         <WorkViews
+          columns={columns}
+          sort={{
+            key: filter.sort.startsWith("Title") ? "title" : "updated",
+            desc:
+              filter.sort === "Updated" || filter.sort === "TitleDescending",
+            change: (key, desc) =>
+              changeFilter({
+                sort:
+                  key === "title"
+                    ? desc
+                      ? "TitleDescending"
+                      : "Title"
+                    : desc
+                      ? "Updated"
+                      : "OldestUpdate",
+              }),
+          }}
           entries={entries}
           groups={groups}
           view={filter.view}
           hierarchy={!!hierarchy}
           parent={hierarchy?.parent}
-          relations={data.data.snapshot.edges}
+          relations={resource.data?.edges ?? []}
           select={select}
           favorite={favorite}
           favorites={data.settings.preferences.favorites}
           browseScope={browseScope}
         />
       )}
-      <div className="work-footnote">
-        <Settings2 size={12} /> Source-backed statuses. Dependencies are shown
-        separately.
-      </div>
+      {(resource.data || hierarchy) && (
+        <Pagination
+          page={page}
+          total={total}
+          size={100}
+          change={(p) => patchRoute({ ...inspectionPatch(), page: String(p) })}
+          unit="items"
+          label="work"
+        />
+      )}
     </section>
   );
 }

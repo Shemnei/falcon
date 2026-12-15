@@ -1,9 +1,12 @@
 import type { Filter } from "../types";
-import { MenuChoices, MenuToggle } from "../ui";
-import CollectionToolbar from "../CollectionToolbar";
-import { workSuggestions } from "./SearchFilter";
+import { MenuChoices, MenuToggle } from "../components/primitives/controls";
+import CollectionToolbar from "../components/collection/CollectionToolbar";
+import { workSuggestions } from "../components/collection/SearchFilter";
 
 export default function WorkToolbar({
+  columns,
+  focus,
+  reset,
   filter,
   changeFilter,
   scopes,
@@ -13,6 +16,9 @@ export default function WorkToolbar({
   loading,
   fixedCollection = false,
 }: {
+  columns: React.ReactNode;
+  focus?: { label: string; clear: () => void };
+  reset: () => void;
   filter: Filter;
   changeFilter: (patch: Partial<Filter>) => void;
   scopes: string[];
@@ -27,14 +33,7 @@ export default function WorkToolbar({
   fixedCollection?: boolean;
 }) {
   const chips = [
-    ...(filter.developer
-      ? [
-          {
-            label: `Developer: ${filter.developer}`,
-            clear: () => changeFilter({ developer: null }),
-          },
-        ]
-      : []),
+    ...(focus ? [focus] : []),
     ...(!hierarchy && !fixedCollection && filter.scope
       ? [
           {
@@ -43,7 +42,7 @@ export default function WorkToolbar({
           },
         ]
       : []),
-    ...(filter.favorites_only
+    ...(hasWork && filter.favorites_only
       ? [
           {
             label: "Favorites only",
@@ -51,7 +50,7 @@ export default function WorkToolbar({
           },
         ]
       : []),
-    ...(filter.include_done
+    ...(hasWork && filter.include_done
       ? [
           {
             label: "Including completed",
@@ -72,17 +71,17 @@ export default function WorkToolbar({
     <>
       <CollectionToolbar
         label="Work"
+        developer={
+          hasWork
+            ? {
+                value: filter.developer,
+                names: developers,
+                change: (developer) => changeFilter({ developer }),
+              }
+            : undefined
+        }
         activeFilters={chips}
-        clearFilters={() => {
-          hierarchy?.changeKind("");
-          changeFilter({
-            text: "",
-            developer: null,
-            ...(!hierarchy && !fixedCollection ? { scope: "" } : {}),
-            favorites_only: false,
-            include_done: false,
-          });
-        }}
+        clearFilters={reset}
         view={{ view: filter.view, change: (view) => changeFilter({ view }) }}
         loading={loading}
         search={{
@@ -90,26 +89,17 @@ export default function WorkToolbar({
           change: (text) => changeFilter({ text }),
           suggestions: workSuggestions(scopes, developers),
           label: hierarchy ? "Filter items" : "Filter work",
+          placeholder: hierarchy
+            ? "Find items at this level…"
+            : "Search issues & PRs…",
         }}
         filters={
           <>
             {hasWork && (
               <>
-                <div className="menu-label">DEVELOPER</div>
-                <MenuChoices
-                  label="Developer"
-                  value={filter.developer || ""}
-                  onChange={(developer) =>
-                    changeFilter({ developer: developer || null })
-                  }
-                  options={[
-                    { value: "", label: "All developers" },
-                    ...developers.map((value) => ({ value, label: value })),
-                  ]}
-                />
                 {!hierarchy && !fixedCollection && (
                   <>
-                    <div className="menu-label">SCOPE</div>
+                    <div className="menu-label">Scope</div>
                     <MenuChoices
                       label="Scope"
                       value={filter.scope}
@@ -140,7 +130,7 @@ export default function WorkToolbar({
             )}
             {hierarchy && (
               <>
-                <div className="menu-label">ITEM KIND</div>
+                <div className="menu-label">Item kind</div>
                 <MenuChoices
                   label="Item kind"
                   value={hierarchy.kind}
@@ -159,9 +149,10 @@ export default function WorkToolbar({
         }
         display={
           <>
+            {columns}
             {hasWork && (
               <>
-                <div className="menu-label">GROUP BY</div>
+                <div className="menu-label">Group by</div>
                 <MenuChoices
                   label="Work grouping"
                   value={filter.group}
@@ -170,7 +161,7 @@ export default function WorkToolbar({
                     ["Stage", "Developer", "Scope", "Readiness"] as const
                   ).map((value) => ({ value, label: value }))}
                 />
-                <div className="menu-label">ORDER BY</div>
+                <div className="menu-label">Order by</div>
                 <MenuChoices
                   label="Work ordering"
                   value={filter.sort}
@@ -179,11 +170,12 @@ export default function WorkToolbar({
                     { value: "Updated", label: "Recently updated" },
                     { value: "OldestUpdate", label: "Oldest update" },
                     { value: "Title", label: "Title" },
+                    { value: "TitleDescending", label: "Title (Z–A)" },
                   ]}
                 />
                 {!fixedCollection && (
                   <>
-                    <div className="menu-label">PERSPECTIVE</div>
+                    <div className="menu-label">Perspective</div>
                     <MenuChoices
                       label="Perspective"
                       value={filter.tickets_first ? "tickets" : "prs"}

@@ -1,8 +1,16 @@
 import { useState, type ReactNode } from "react";
-import type { Discovery, Draft, Provider, SyncJob } from "../types";
-import CollectionTable from "../CollectionTable";
-import type { UpdateDraft } from "./Settings";
-import { summarizeJobs } from "./sync";
+import type { Discovery, Draft, Provider, ScopeStatus } from "../types";
+import CollectionTable from "../components/collection/CollectionTable";
+import type { UpdateDraft } from "./useSettingsDraft";
+import {
+  GitBranch,
+  Plus,
+  Check,
+  Ellipsis,
+  RefreshCw,
+  Trash2,
+} from "lucide-react";
+import * as Menu from "@radix-ui/react-dropdown-menu";
 
 export default function Scopes({
   provider,
@@ -31,7 +39,7 @@ export default function Scopes({
   scanIncomplete: boolean;
   values: string[];
   change: (values: string[]) => void;
-  jobs: SyncJob[];
+  jobs: ScopeStatus[];
   syncing: boolean;
   refresh: (
     provider: Provider,
@@ -42,6 +50,7 @@ export default function Scopes({
 }) {
   const [text, setText] = useState("");
   const saved = new Set(applied);
+  const included = new Set(values);
   const refreshable = values.filter((id) => saved.has(id));
   const noun =
     provider === "GitHub"
@@ -50,17 +59,11 @@ export default function Scopes({
         ? "projects"
         : "teams";
   const names = new Map(discovered?.choices.map((c) => [c.id, c.label]));
-  const health = new Map(
-    refreshable.map((scope) => [
-      scope,
-      summarizeJobs(
-        jobs.filter((j) => j.source === provider && j.scope === scope),
-      ),
-    ]),
-  );
+  const health = new Map(jobs.map((job) => [job.scope, job]));
   const ids = [
     ...new Set([...values, ...(picking ? names.keys() : [])]),
   ].sort();
+  const incomplete = refreshable.filter((id) => health.get(id)?.failed);
   const placeholder =
     provider === "GitHub"
       ? "owner/repository"
@@ -83,7 +86,7 @@ export default function Scopes({
     setText("");
   };
   return (
-    <div className="setting-card">
+    <div className="setting-card scope-manager" data-picking={picking}>
       <div className="setting-card-title">
         <h3 data-setting="discover" tabIndex={-1}>
           {picking ? "Choose" : "Included"} {noun}
@@ -95,6 +98,7 @@ export default function Scopes({
           data-setting="scopes"
           onClick={togglePicker}
         >
+          {picking ? <Check size={15} /> : <Plus size={15} />}
           {picking ? "Done choosing" : `Add ${noun}`}
         </button>
       </div>
@@ -133,115 +137,107 @@ export default function Scopes({
           group: provider === "GitHub" ? id.split("/")[0] : undefined,
           failed: health.get(id)?.failed,
           description:
-            values.includes(id) && !saved.has(id)
+            included.has(id) && !saved.has(id)
               ? "Pending · Apply to start tracking"
-              : health.get(id)
-                ? health.get(id)!.description
+              : saved.has(id)
+                ? (health.get(id)?.description ?? "Not synced")
                 : "Not synced yet",
         }))}
         selected={values}
         change={change}
         extra={(id) =>
-          values.includes(id) && (
-            <details className="scope-actions">
-              <summary aria-label={`Actions for ${id}`}>Actions</summary>
-              <div className="scope-row-actions">
-                {provider === "GitHub" && values.includes(id) && (
-                  <details>
-                    <summary>Release branch</summary>
-                    <input
-                      aria-label={`Release branch for ${id}`}
-                      data-setting="branch"
-                      placeholder="Default branch"
-                      value={draft.config.release_branches[id] || ""}
-                      onChange={(e) =>
-                        update((d) => {
-                          if (e.target.value)
-                            d.config.release_branches[id] = e.target.value;
-                          else delete d.config.release_branches[id];
-                        })
-                      }
-                    />
-                  </details>
-                )}
-                {values.includes(id) && (
-                  <>
+          included.has(id) && (
+            <div className="scope-row-actions">
+              {provider === "GitHub" && (
+                <label
+                  className="release-branch"
+                  title="Release branch override"
+                >
+                  <GitBranch size={14} />
+                  <input
+                    aria-label={`Release branch for ${id}`}
+                    data-setting="branch"
+                    placeholder="Default branch"
+                    value={draft.config.release_branches[id] || ""}
+                    onChange={(e) =>
+                      update((d) => {
+                        if (e.target.value)
+                          d.config.release_branches[id] = e.target.value;
+                        else delete d.config.release_branches[id];
+                      })
+                    }
+                  />
+                </label>
+              )}
+              {health.get(id)?.failed && (
+                <button
+                  className="button"
+                  disabled={syncing}
+                  onClick={() => refresh(provider, [id], false, true)}
+                >
+                  Retry
+                </button>
+              )}
+              <Menu.Root>
+                <Menu.Trigger
+                  className="icon-button"
+                  aria-label={`Actions for ${id}`}
+                >
+                  <Ellipsis size={16} />
+                </Menu.Trigger>
+                <Menu.Portal>
+                  <Menu.Content className="menu" align="end" sideOffset={4}>
                     {saved.has(id) && (
-                      <button
-                        className="button"
+                      <Menu.Item
+                        className="menu-item"
                         disabled={syncing}
                         aria-label={`Refresh ${id}`}
-                        onClick={() => refresh(provider, [id])}
+                        onSelect={() => refresh(provider, [id])}
                       >
-                        Refresh
-                      </button>
+                        <RefreshCw size={14} /> Refresh
+                      </Menu.Item>
                     )}
-                    <button
-                      className="icon-button"
+                    <Menu.Item
+                      className="menu-item danger"
                       aria-label={`Remove ${id}`}
-                      onClick={() => change(values.filter((v) => v !== id))}
+                      onSelect={() => change(values.filter((v) => v !== id))}
                     >
-                      Remove
-                    </button>
-                  </>
-                )}
-              </div>
-            </details>
+                      <Trash2 size={14} /> Remove
+                    </Menu.Item>
+                  </Menu.Content>
+                </Menu.Portal>
+              </Menu.Root>
+            </div>
           )
         }
       />
       {!!refreshable.length && (
-        <details>
-          <summary>Sync actions</summary>
-          <div className="button-row">
-            <button
-              className="button"
-              disabled={syncing || !refreshable.length}
-              onClick={() => refresh(provider, refreshable)}
-              data-setting="refresh"
-            >
-              Refresh included {provider} scopes
-            </button>
-            <button
-              className="button"
-              disabled={syncing || !refreshable.length}
-              onClick={() => refresh(provider, refreshable, true)}
-              data-setting="full-refresh"
-            >
-              Full refresh
-            </button>
-            <button
-              className="button"
-              data-setting="retry"
-              disabled={
-                syncing ||
-                !jobs.some(
-                  (j) =>
-                    j.source === provider &&
-                    ["Failed", "Partial"].includes(j.state) &&
-                    refreshable.includes(j.scope),
-                )
-              }
-              onClick={() =>
-                refresh(
-                  provider,
-                  jobs
-                    .filter(
-                      (j) =>
-                        j.source === provider &&
-                        ["Failed", "Partial"].includes(j.state) &&
-                        refreshable.includes(j.scope),
-                    )
-                    .map((j) => j.scope),
-                  false,
-                  true,
-                )
-              }
-            >
-              Retry incomplete
-            </button>
-          </div>
-        </details>
+        <div className="button-row sync-tools">
+          <button
+            className="button"
+            disabled={syncing || !refreshable.length}
+            onClick={() => refresh(provider, refreshable)}
+            data-setting="refresh"
+          >
+            Refresh included {provider} scopes
+          </button>
+          <button
+            className="button"
+            disabled={syncing || !refreshable.length}
+            onClick={() => refresh(provider, refreshable, true)}
+            data-setting="full-refresh"
+          >
+            Full refresh
+          </button>
+          <button
+            className="button"
+            data-setting="retry"
+            disabled={syncing || !incomplete.length}
+            onClick={() => refresh(provider, incomplete, false, true)}
+          >
+            Retry incomplete ({incomplete.length})
+          </button>
+        </div>
       )}
     </div>
   );

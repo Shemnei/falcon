@@ -8,7 +8,8 @@ pub use options::{HELP, Options};
 
 use anyhow::{Context, Result, ensure};
 use chrono::Duration;
-use falcon_core::{model::*, store::Store};
+use falcon_core::model::*;
+use falcon_storage::Store;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
@@ -256,9 +257,9 @@ impl Scenario {
         let repositories = delivery::build(self, &items, options, at);
         Ok(Snapshot {
             synced_at: at.to_rfc3339(),
-            items,
-            edges,
-            repositories,
+            items: items.into(),
+            edges: edges.into(),
+            repositories: repositories.into(),
             errors: vec![],
         })
     }
@@ -320,10 +321,6 @@ pub fn seed(options: &Options) -> Result<Seeded> {
     };
     let directory = directory.canonicalize()?;
     let mut store = Store::open(&directory.join("falcon.sqlite"))?;
-    // The marker is durable: restarting without --demo must remain offline.
-    store.save("demo_mode", &true)?;
-    store.save("background_refresh", &false)?;
-    store.save("config", &scenario.config)?;
     let filter = Filter {
         tickets_first: true,
         include_done: true,
@@ -354,11 +351,21 @@ pub fn seed(options: &Options) -> Result<Seeded> {
                 },
             ),
         ]
+        .map(|(name, filter)| {
+            (
+                name,
+                SavedView {
+                    path: "/work".into(),
+                    params: Default::default(),
+                    filter: Some(filter),
+                },
+            )
+        })
         .into(),
         filter,
         ..Default::default()
     };
-    store.save("preferences", &preferences)?;
+    store.initialize_demo(&scenario.config, &preferences)?;
     for step in (0..=options.history_days * 2).rev() {
         let observed_at = options.at - Duration::hours(i64::from(step) * 12);
         let snapshot = if step == 0 {

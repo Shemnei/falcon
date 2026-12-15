@@ -10,7 +10,7 @@ test('palette edits tracked repositories directly or in the open settings draft'
     await palette.getByRole('option',{name:label,exact:true}).click();
   };
   const tracked = async () => (await (await request.get('/api/state')).json()).settings.config.repositories;
-  await page.goto('/');
+  await page.goto('/#/work');
   await expect(page.getByRole('button',{name:'Settings',exact:true})).toBeVisible();
   await command('Add GitHub repository');
   await input.fill('https://github.com/Palette-test/Example/');
@@ -25,7 +25,7 @@ test('palette edits tracked repositories directly or in the open settings draft'
   await expect(page.getByRole('button',{name:'Apply changes'})).toBeEnabled();
   expect(await tracked()).toContain(repo);
   await page.getByRole('button',{name:'Discard changes'}).click();
-  await page.getByRole('button',{name:/^Overview/}).click();
+  await page.getByRole('button',{name:/^Issues & PRs/}).click();
   await command('Remove GitHub repository');
   await input.fill(repo);
   await input.press('Enter');

@@ -29,6 +29,14 @@ demo *args: build-web
 seed *args:
     cargo run -p falcon-demo -- "$@"
 
+# Inspect the existing workspace schema without migrating it.
+db-status:
+    cargo run -p falcon -- --db-status
+
+# Apply pending workspace migrations and verify local storage.
+db-check:
+    cargo run -p falcon -- --check
+
 # Run Vite with hot reload; run `just run --no-open` in another terminal.
 dev:
     bun run --cwd web dev
